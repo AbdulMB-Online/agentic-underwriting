@@ -13,7 +13,7 @@ build-backend = "uv_build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--strict-markers"
+addopts = "--strict-markers --import-mode=importlib"
 markers = [
     "integration: exercises real component boundaries or infrastructure",
     "slow: resource-intensive or externally dependent test",
@@ -26,6 +26,8 @@ markers = [
 python_version = "3.12"
 strict = true
 files = ["src", "tests"]
+mypy_path = "src"
+explicit_package_bases = true
 
 [[tool.mypy.overrides]]
 module = "tests.*"
