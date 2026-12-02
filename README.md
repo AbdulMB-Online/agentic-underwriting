@@ -4,7 +4,7 @@ A multi-agent pipeline that assesses HO-3 homeowners insurance applications. Fou
 
 ## Status
 
-The repository currently holds the project foundation: packaging, type checking, the test runner and continuous integration. The agents and the pipeline arrive in later pull requests.
+The repository currently holds the project foundation (packaging, type checking, the test runner and continuous integration), the [state and memory design](docs/state-design.md) and the application contracts. The agents and the pipeline arrive in later pull requests.
 
 ## Requirements
 
@@ -30,5 +30,7 @@ GitHub Actions runs the same commands on every pull request to `main`.
 | Path | Purpose |
 |---|---|
 | `src/agentic_underwriting/` | Application package |
+| `src/agentic_underwriting/contracts/` | Typed contracts exchanged between agents |
+| `docs/state-design.md` | State and memory design |
 | `tests/unit/` | Fast tests that need no network or infrastructure |
 | `.github/workflows/ci.yml` | Continuous integration workflow |
