@@ -49,3 +49,18 @@ swimming_pool_score: 50
 safety_weights:
   smoke_detectors: 40
   swimming_pool: 60
+
+# Percent weights for the total score. They must add up to 100.
+total_weights:
+  structural: 40
+  environmental: 30
+  claims: 20
+  safety: 10
+
+# A total below the limit falls in that band. Lowest limit first.
+risk_bands:
+  bands:
+    - {below: 35, band: low}
+    - {below: 60, band: moderate}
+    - {below: 80, band: high}
+  highest: very_high

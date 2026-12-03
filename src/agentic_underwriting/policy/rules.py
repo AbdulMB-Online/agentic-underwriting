@@ -1,5 +1,6 @@
 """Scoring rules: the numbers the scoring code reads, loaded from a rule file."""
 
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Self
 
@@ -13,6 +14,13 @@ HO3_V1_PATH = Path(__file__).with_name("ho3_v1.yaml")
 Score = Annotated[int, Field(strict=True, ge=0, le=100)]
 Weight = Annotated[int, Field(strict=True, ge=0, le=100)]
 Years = Annotated[int, Field(strict=True, ge=0)]
+
+
+class RiskBand(StrEnum):
+    LOW = "low"
+    MODERATE = "moderate"
+    HIGH = "high"
+    VERY_HIGH = "very_high"
 
 
 class _RulesModel(BaseModel):
@@ -62,6 +70,32 @@ class SafetyWeights(_Weights):
     swimming_pool: Weight
 
 
+class TotalWeights(_Weights):
+    structural: Weight
+    environmental: Weight
+    claims: Weight
+    safety: Weight
+
+
+class RiskBandLimit(_RulesModel):
+    """Totals below this limit fall in this band."""
+
+    below: Score
+    band: RiskBand
+
+
+class RiskBands(_RulesModel):
+    bands: tuple[RiskBandLimit, ...]
+    highest: RiskBand
+
+    @model_validator(mode="after")
+    def _bands_run_lowest_first(self) -> Self:
+        limits = [limit.below for limit in self.bands]
+        if limits != sorted(set(limits)):
+            raise ValueError("risk bands must run lowest first, without repeats")
+        return self
+
+
 class ScoringRules(_RulesModel):
     """One version of the scoring rules."""
 
@@ -75,6 +109,8 @@ class ScoringRules(_RulesModel):
     no_smoke_detectors_score: Score
     swimming_pool_score: Score
     safety_weights: SafetyWeights
+    total_weights: TotalWeights
+    risk_bands: RiskBands
 
     @field_validator("condition_scores")
     @classmethod

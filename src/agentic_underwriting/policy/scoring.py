@@ -1,7 +1,7 @@
 """Risk scoring. Same facts and same rules in, same score out."""
 
 from agentic_underwriting.contracts.application import Condition, TriState
-from agentic_underwriting.policy.rules import AgeBands, ScoringRules
+from agentic_underwriting.policy.rules import AgeBands, RiskBand, ScoringRules
 
 
 def condition_score(condition: Condition, rules: ScoringRules) -> int | None:
@@ -112,3 +112,27 @@ def safety_score(
         (smoke_detectors, weights.smoke_detectors),
         (swimming_pool, weights.swimming_pool),
     )
+
+
+def total_score(
+    *,
+    structural: float | None,
+    environmental: float | None,
+    claims: float | None,
+    safety: float | None,
+    rules: ScoringRules,
+) -> float | None:
+    weights = rules.total_weights
+    return _weighted_mix(
+        (structural, weights.structural),
+        (environmental, weights.environmental),
+        (claims, weights.claims),
+        (safety, weights.safety),
+    )
+
+
+def risk_band(total: float, rules: ScoringRules) -> RiskBand:
+    for limit in rules.risk_bands.bands:
+        if total < limit.below:
+            return limit.band
+    return rules.risk_bands.highest
