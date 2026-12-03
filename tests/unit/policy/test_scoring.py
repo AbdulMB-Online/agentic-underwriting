@@ -462,7 +462,6 @@ def test_score_risk_mixed_application_reports_every_score(rules, make_applicatio
 @pytest.mark.parametrize(
     ("field", "value", "expected_total"),
     [
-        ("roof_replacement_year", 1990, 14),
         ("roof_condition", Condition.POOR, 14),
         ("electrical_condition", Condition.POOR, 6),
         ("plumbing_condition", Condition.POOR, 6),
@@ -473,7 +472,6 @@ def test_score_risk_mixed_application_reports_every_score(rules, make_applicatio
         ("swimming_pool", TriState.YES, 3),
     ],
     ids=[
-        "old_roof",
         "poor_roof",
         "poor_electrical",
         "poor_plumbing",
@@ -497,6 +495,21 @@ def test_score_risk_single_risky_answer_adds_its_share_to_the_total(
     )
 
     assert result.total == expected_total
+
+
+def test_score_risk_old_roof_on_an_old_home_adds_both_shares_to_the_total(
+    rules, make_application
+):
+    application = make_application(roof_replacement_year=1990, year_built=1985)
+
+    result = score_risk(
+        application,
+        environmental_score=0,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=rules,
+    )
+
+    assert result.total == 15.8
 
 
 def test_score_risk_environmental_score_adds_its_share_to_the_total(
