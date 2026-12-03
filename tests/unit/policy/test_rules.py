@@ -25,6 +25,7 @@ def _valid_rules() -> dict[str, Any]:
             "older_score": 100,
         },
         "known_damage_score": 100,
+        "prior_claims_scores": [0, 40, 70, 100],
         "structural_weights": {
             "roof": 35,
             "electrical": 15,
@@ -77,6 +78,7 @@ def test_scoring_rules_unlisted_section_raises_validation_error():
         ("condition_scores", {"good": 0, "fair": "50", "poor": 100}),
         ("condition_scores", {"good": 0, "fair": 50.5, "poor": 100}),
         ("condition_scores", {"good": 0, "fair": 50, "poor": 101}),
+        ("prior_claims_scores", []),
         (
             "roof_age",
             {
@@ -109,6 +111,7 @@ def test_scoring_rules_unlisted_section_raises_validation_error():
         "score_as_text",
         "fractional_score",
         "score_above_100",
+        "no_claims_scores",
         "age_bands_out_of_order",
         "negative_band_age",
         "weights_not_adding_up_to_100",
@@ -143,6 +146,7 @@ def _approved_ho3_v1_rules() -> dict[str, Any]:
             "older_score": 100,
         },
         "known_damage_score": 100,
+        "prior_claims_scores": [0, 40, 70, 100],
         "structural_weights": {
             "roof": 35,
             "electrical": 15,

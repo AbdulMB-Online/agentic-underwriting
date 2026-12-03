@@ -4,6 +4,7 @@ from agentic_underwriting.contracts.application import Condition, TriState
 from agentic_underwriting.policy.rules import ScoringRules
 from agentic_underwriting.policy.scoring import (
     building_age_score,
+    claims_score,
     condition_score,
     known_damage_score,
     roof_age_score,
@@ -33,6 +34,7 @@ RULES = ScoringRules.model_validate(
             "older_score": 100,
         },
         "known_damage_score": 100,
+        "prior_claims_scores": [0, 40, 70, 100],
         "structural_weights": {
             "roof": 35,
             "electrical": 15,
@@ -259,5 +261,28 @@ def test_structural_score_part_without_score_gives_no_score(part):
     parts = _structural_parts(**{part: None})
 
     score = structural_score(**parts, rules=RULES)
+
+    assert score is None
+
+
+@pytest.mark.parametrize(
+    ("prior_claims_count", "expected"),
+    [(0, 0), (1, 40), (2, 70), (3, 100), (4, 100)],
+    ids=["no_claims", "one_claim", "two_claims", "three_claims", "four_claims"],
+)
+def test_claims_score_count_scores_by_number_of_claims(prior_claims_count, expected):
+    score = claims_score(prior_claims_count, RULES)
+
+    assert score == expected
+
+
+def test_claims_score_missing_count_gives_no_score():
+    score = claims_score(None, RULES)
+
+    assert score is None
+
+
+def test_claims_score_negative_count_gives_no_score():
+    score = claims_score(-1, RULES)
 
     assert score is None
