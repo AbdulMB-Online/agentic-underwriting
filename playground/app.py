@@ -5,9 +5,12 @@ Run with:  uv run --env-file .env --group ui streamlit run playground/app.py
 Two tabs:
 - Form: pick each answer in its fixed shape and run it through the policy
   engine. It makes no model call.
-- Free text: type answers the way an applicant would. The intake agent calls
-  the real model to turn them into the fixed shape, and the result is run
-  through the policy engine. Each run is one paid request.
+- Free text: type answers the way an applicant would, or upload a .txt or
+  .pdf document that holds them. The intake agent calls the real model to
+  turn them into the fixed shape, and the result is run through the policy
+  engine. Each run is one paid request.
+
+Sample documents to upload are in playground/samples/.
 
 The page holds no rules of its own. It shows what the package returns.
 """
@@ -29,6 +32,10 @@ from agentic_underwriting.contracts.application import (
     RawApplication,
     RoofMaterial,
     TriState,
+)
+from agentic_underwriting.documents.reader import (
+    DocumentRejectedError,
+    read_document,
 )
 from agentic_underwriting.model.anthropic_adapter import (
     anthropic_model_from_environment,
@@ -87,6 +94,7 @@ NOTES_ONLY_EXAMPLE = (
 )
 START_WITH_BOXES = "Answers typed in the boxes"
 START_WITH_NOTES = "Boxes empty, answers in the notes"
+START_WITH_DOCUMENT = "Boxes empty, answers in an uploaded document"
 
 
 def _label(member: StrEnum) -> str:
@@ -283,21 +291,32 @@ def _form_tab() -> None:
 
 def _free_text_tab() -> None:
     st.caption(
-        "Type answers the way an applicant would. The intake agent asks the "
-        "model to turn them into the fixed shape, and plain code checks every "
-        "value. Each run is one paid model call."
+        "Type answers the way an applicant would, or upload a document that "
+        "holds them. The intake agent asks the model to turn them into the "
+        "fixed shape, and plain code checks every value. Each run is one paid "
+        "model call."
     )
     st.info(
-        "A typed answer always wins. The notes are read only for a question "
-        "whose box is empty. The boxes never change: what the agent returned "
-        "is shown in a table under the Run button."
+        "A typed answer always wins. The notes and the document are read only "
+        "for a question whose box is empty. The boxes never change: what the "
+        "agent returned is shown in a table under the Run button."
     )
     start = st.radio(
-        "Start from", [START_WITH_BOXES, START_WITH_NOTES], horizontal=True
+        "Start from",
+        [START_WITH_BOXES, START_WITH_NOTES, START_WITH_DOCUMENT],
+        horizontal=True,
     )
-    notes_only = start == START_WITH_NOTES
     # Each starting point keeps its own boxes, so switching does not mix them.
-    boxes = "notes_only" if notes_only else "boxes"
+    boxes = {
+        START_WITH_BOXES: "boxes",
+        START_WITH_NOTES: "notes_only",
+        START_WITH_DOCUMENT: "document_only",
+    }[start]
+    starting_notes = {
+        START_WITH_BOXES: EXAMPLE_NOTES,
+        START_WITH_NOTES: NOTES_ONLY_EXAMPLE,
+        START_WITH_DOCUMENT: "",
+    }[start]
     submitted_text: dict[str, str | None] = {}
 
     with st.form("submission"):
@@ -306,15 +325,19 @@ def _free_text_tab() -> None:
             with columns[position * len(columns) // len(QUESTIONS)]:
                 typed = st.text_input(
                     question.replace("_", " "),
-                    value="" if notes_only else EXAMPLE_SUBMISSION[question],
+                    value=EXAMPLE_SUBMISSION[question]
+                    if start == START_WITH_BOXES
+                    else "",
                     key=f"typed_{boxes}_{question}",
                 )
                 submitted_text[question] = typed if typed.strip() else None
         notes = st.text_area(
-            "Notes",
-            value=NOTES_ONLY_EXAMPLE if notes_only else EXAMPLE_NOTES,
-            height=160,
-            key=f"typed_{boxes}_notes",
+            "Notes", value=starting_notes, height=160, key=f"typed_{boxes}_notes"
+        )
+        uploaded = st.file_uploader(
+            "Document (optional, .txt or .pdf). Samples are in playground/samples/.",
+            type=["txt", "pdf"],
+            key=f"typed_{boxes}_document",
         )
         environmental_score, assessment_year = _policy_inputs("free_text")
         submitted = st.form_submit_button(
@@ -324,6 +347,18 @@ def _free_text_tab() -> None:
     if not submitted:
         return
 
+    # The file is read by plain code first. A file that is turned away never
+    # reaches the model, so it costs nothing.
+    document_text = None
+    if uploaded is not None:
+        try:
+            document_text = read_document(uploaded.name, uploaded.getvalue())
+        except DocumentRejectedError as error:
+            st.error(f"The document was not accepted: {error}.")
+            return
+        with st.expander(f"Text read from {uploaded.name}"):
+            st.text(document_text)
+
     try:
         model = anthropic_model_from_environment()
     except RuntimeError as error:
@@ -331,7 +366,9 @@ def _free_text_tab() -> None:
         return
 
     raw_application = RawApplication(
-        **submitted_text, notes=notes if notes.strip() else None
+        **submitted_text,
+        notes=notes if notes.strip() else None,
+        document_text=document_text,
     )
     try:
         with st.spinner("Asking the model..."):
