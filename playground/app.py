@@ -2,19 +2,29 @@
 
 Run with:  uv run --env-file .env --group ui streamlit run playground/app.py
 
+When MOCK_SERVICES_URL is set, the enrichment lookups go over HTTP to the mock
+server, which must be started first:
+
+    uv run uvicorn --factory --port 8600 \\
+        agentic_underwriting.enrichment.mock_server:create_app_from_environment
+
+Without that setting the lookups are answered in-process and no server is needed.
+
 Two tabs:
 - Form: pick each answer in its fixed shape and run it through the policy
   engine. It makes no model call.
 - Free text: type answers the way an applicant would, or upload a .txt or
   .pdf document that holds them. The intake agent calls the real model to
-  turn them into the fixed shape, and the result is run through the policy
-  engine. Each run is one paid request.
+  turn them into the fixed shape. The enrichment agent then gathers evidence
+  from four mocked sources, and the result is run through the policy engine.
+  Each run makes a few paid requests.
 
 Sample documents to upload are in playground/samples/.
 
 The page holds no rules of its own. It shows what the package returns.
 """
 
+import os
 from datetime import date
 from enum import StrEnum
 from typing import Any
@@ -22,6 +32,7 @@ from typing import Any
 import streamlit as st
 from pydantic import ValidationError
 
+from agentic_underwriting.agents.enrichment import enrichment_agent
 from agentic_underwriting.agents.intake import QUESTIONS, intake_agent
 from agentic_underwriting.contracts.application import (
     Condition,
@@ -33,9 +44,24 @@ from agentic_underwriting.contracts.application import (
     RoofMaterial,
     TriState,
 )
+from agentic_underwriting.contracts.enrichment import (
+    EnrichmentInput,
+    EnrichmentResult,
+    GapReason,
+    Lookup,
+)
 from agentic_underwriting.documents.reader import (
     DocumentRejectedError,
     read_document,
+)
+from agentic_underwriting.enrichment.http_lookups import (
+    SERVICES_URL_SETTING,
+    mock_service_lookups_from_environment,
+)
+from agentic_underwriting.enrichment.mock import (
+    MOCK_DATA_PATH,
+    load_mock_data,
+    mock_lookups,
 )
 from agentic_underwriting.model.anthropic_adapter import (
     anthropic_model_from_environment,
@@ -123,20 +149,66 @@ def _answer_shown(answer: object) -> str:
     return _label(answer) if isinstance(answer, StrEnum) else str(answer)
 
 
-def _policy_inputs(tab: str) -> tuple[int, int]:
-    """The two inputs the policy engine needs that no applicant supplies."""
-    st.subheader("Not on the form")
-    environmental_score = st.slider(
-        "Environmental hazard score", 0, 100, 0, key=f"{tab}_environmental"
-    )
-    assessment_year = st.number_input(
+def _assessment_year(tab: str) -> int:
+    """The year ages are worked out from. No applicant supplies it."""
+    return st.number_input(
         "Assessment year", value=date.today().year, key=f"{tab}_assessment_year"
     )
-    return environmental_score, assessment_year
+
+
+def _show_enrichment(result: EnrichmentResult) -> None:
+    st.divider()
+    st.subheader("Enrichment agent")
+    st.caption(
+        "Evidence from four mocked sources. Every record is made up, and each "
+        f"source name starts with mock_. Lookups were answered by {answered_by}."
+    )
+    gaps = {gap.lookup: gap for gap in result.gaps}
+    if services_url and any(
+        gap.reason is GapReason.UNAVAILABLE for gap in result.gaps
+    ):
+        st.info(
+            f"A source at {services_url} did not answer. If the mock server is "
+            "not running, start it with the command at the top of "
+            "playground/app.py, or remove MOCK_SERVICES_URL to answer the "
+            "lookups in-process."
+        )
+    outcomes, details = [], []
+    for lookup in Lookup:
+        evidence = getattr(result, lookup.value)
+        if evidence is None:
+            outcomes.append(_label(gaps[lookup].reason))
+            details.append(gaps[lookup].message)
+        else:
+            facts = evidence.model_dump(exclude={"source", "retrieved_at"})
+            outcomes.append(f"found by {evidence.source}")
+            details.append(
+                ", ".join(
+                    f"{name.replace('_', ' ')}: {_answer_shown(value)}"
+                    for name, value in facts.items()
+                )
+            )
+    st.table(
+        {
+            "Lookup": [_label(lookup) for lookup in Lookup],
+            "Outcome": outcomes,
+            "Details": details,
+        }
+    )
+    for discrepancy in result.discrepancies:
+        st.warning(
+            f"**{discrepancy.question}**: the applicant declared "
+            f"{discrepancy.declared}, {discrepancy.source} says {discrepancy.found}"
+        )
+    if not result.discrepancies:
+        st.success("No declared answer disagrees with a record that was found.")
 
 
 def _show_policy_results(
-    application: NormalizedApplication, environmental_score: int, assessment_year: int
+    application: NormalizedApplication,
+    environmental_score: int | None,
+    assessment_year: int,
+    enrichment: EnrichmentResult | None = None,
 ) -> None:
     completeness = check_completeness(application, rules)
     eligibility = check_eligibility(application, rules)
@@ -197,6 +269,11 @@ def _show_policy_results(
                 "completeness": completeness.model_dump(mode="json"),
                 "eligibility": eligibility.model_dump(mode="json"),
                 "score": score.model_dump(mode="json"),
+                **(
+                    {"enrichment": enrichment.model_dump(mode="json")}
+                    if enrichment is not None
+                    else {}
+                ),
             }
         )
 
@@ -263,7 +340,9 @@ def _form_tab() -> None:
             st.subheader("Safety")
             answers["smoke_detectors"] = _choice("Smoke detectors", TriState.YES)
             answers["swimming_pool"] = _choice("Swimming pool", TriState.NO)
-            environmental_score, assessment_year = _policy_inputs("form")
+            st.subheader("Not on the form")
+            environmental_score = st.slider("Environmental hazard score", 0, 100, 0)
+            assessment_year = _assessment_year("form")
 
         submitted = st.form_submit_button("Run", type="primary")
 
@@ -293,13 +372,15 @@ def _free_text_tab() -> None:
     st.caption(
         "Type answers the way an applicant would, or upload a document that "
         "holds them. The intake agent asks the model to turn them into the "
-        "fixed shape, and plain code checks every value. Each run is one paid "
-        "model call."
+        "fixed shape, and plain code checks every value. The enrichment agent "
+        "then gathers evidence from four mocked sources. Each run makes a few "
+        "paid model calls."
     )
     st.info(
         "A typed answer always wins. The notes and the document are read only "
         "for a question whose box is empty. The boxes never change: what the "
-        "agent returned is shown in a table under the Run button."
+        "agents returned is shown under the Run button. The environmental "
+        "score comes from the mocked hazard source, not from a slider."
     )
     start = st.radio(
         "Start from",
@@ -339,9 +420,9 @@ def _free_text_tab() -> None:
             type=["txt", "pdf"],
             key=f"typed_{boxes}_document",
         )
-        environmental_score, assessment_year = _policy_inputs("free_text")
+        assessment_year = _assessment_year("free_text")
         submitted = st.form_submit_button(
-            "Run the intake agent (one paid model call)", type="primary"
+            "Run the agents (paid model calls)", type="primary"
         )
 
     if not submitted:
@@ -371,8 +452,14 @@ def _free_text_tab() -> None:
         document_text=document_text,
     )
     try:
-        with st.spinner("Asking the model..."):
+        with st.spinner("Intake agent: asking the model..."):
             application = intake_agent(raw_application, model=model)
+        with st.spinner("Enrichment agent: planning and running lookups..."):
+            enrichment = enrichment_agent(
+                EnrichmentInput(case_id="playground", application=application),
+                model=model,
+                lookups=lookups,
+            )
     except ModelError as error:
         st.error(f"The model gave no usable answer. {type(error).__name__}: {error}")
         return
@@ -396,7 +483,17 @@ def _free_text_tab() -> None:
     else:
         st.success("No issues.")
 
-    _show_policy_results(application, environmental_score, assessment_year)
+    _show_enrichment(enrichment)
+
+    # A score is used only when the hazard source gave one. Without it the
+    # environmental part stays unscored; it is never treated as zero.
+    hazard = enrichment.hazard
+    _show_policy_results(
+        application,
+        hazard.environmental_score if hazard is not None else None,
+        assessment_year,
+        enrichment,
+    )
 
 
 st.set_page_config(page_title="Underwriting playground", layout="wide")
@@ -404,7 +501,17 @@ st.title("Underwriting playground")
 
 rules = load_rules(HO3_V1_PATH)
 
-form_tab, free_text_tab = st.tabs(["Form", "Free text (intake agent)"])
+# With the mock server's address set, the lookups go over HTTP. Without it
+# they are answered in-process from the same data files.
+services_url = os.environ.get(SERVICES_URL_SETTING)
+if services_url:
+    lookups = mock_service_lookups_from_environment()
+    answered_by = f"the mock server at {services_url}, over HTTP"
+else:
+    lookups = mock_lookups(load_mock_data(MOCK_DATA_PATH))
+    answered_by = "in-process mocks, with no server"
+
+form_tab, free_text_tab = st.tabs(["Form", "Free text (intake and enrichment agents)"])
 with form_tab:
     _form_tab()
 with free_text_tab:
