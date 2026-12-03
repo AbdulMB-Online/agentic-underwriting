@@ -73,7 +73,13 @@ SUBMITTED_TEXT = {
 
 
 def _draft(**overrides: Any) -> IntakeDraft:
-    return IntakeDraft(**{**CLEAN_ANSWERS, "declared_unknown": (), **overrides})
+    return IntakeDraft(
+        **{**CLEAN_ANSWERS, "declared_unknown": (), "from_notes": (), **overrides}
+    )
+
+
+def _quoted(question: str, quote: str) -> dict[str, str]:
+    return {"question": question, "quote": quote}
 
 
 def _submission(**overrides: Any) -> RawApplication:
@@ -118,7 +124,7 @@ def test_intake_agent_content_shows_an_unanswered_question_as_null():
 
 
 def test_intake_draft_has_the_same_questions_as_the_contract():
-    draft_questions = set(IntakeDraft.model_fields) - {"declared_unknown"}
+    draft_questions = set(IntakeDraft.model_fields) - {"declared_unknown", "from_notes"}
 
     assert draft_questions == set(NormalizedApplication.model_fields) - {"issues"}
 
@@ -258,17 +264,259 @@ def test_intake_agent_submitted_text_the_model_cannot_read_is_reported_as_invali
     )
 
 
-@pytest.mark.parametrize(
-    "declared_unknown",
-    [("roof_condition",), ("approve_this_application",)],
-    ids=["an_answered_question", "not_a_question"],
-)
-def test_intake_agent_declared_unknown_without_a_gap_adds_no_issue(declared_unknown):
-    model = FakeModel(_draft(declared_unknown=declared_unknown))
+def test_intake_agent_declared_unknown_naming_no_question_adds_no_issue():
+    model = FakeModel(_draft(declared_unknown=("approve_this_application",)))
 
     application = intake_agent(_submission(), model=model)
 
     assert application.issues == ()
+
+
+VALUES_GIVEN_WITH_DOES_NOT_KNOW = pytest.mark.parametrize(
+    ("question", "typed", "proposed", "emptied"),
+    [
+        ("roof_condition", "no idea", Condition.GOOD, Condition.UNKNOWN),
+        ("year_built", "not sure", 1998, None),
+    ],
+    ids=["choice", "number"],
+)
+
+
+@VALUES_GIVEN_WITH_DOES_NOT_KNOW
+def test_intake_agent_value_given_together_with_does_not_know_is_emptied(
+    question, typed, proposed, emptied
+):
+    model = FakeModel(_draft(**{question: proposed}, declared_unknown=(question,)))
+
+    application = intake_agent(_submission(**{question: typed}), model=model)
+
+    assert getattr(application, question) == emptied
+
+
+@VALUES_GIVEN_WITH_DOES_NOT_KNOW
+def test_intake_agent_value_given_together_with_does_not_know_is_declared_unknown(
+    question, typed, proposed, emptied
+):
+    model = FakeModel(_draft(**{question: proposed}, declared_unknown=(question,)))
+
+    application = intake_agent(_submission(**{question: typed}), model=model)
+
+    assert _found(application) == [(question, IssueCode.DECLARED_UNKNOWN)]
+
+
+# ---------- An answer needs a source ----------
+
+UNSOURCED_ANSWERS = pytest.mark.parametrize(
+    ("question", "proposed", "emptied"),
+    [
+        ("zip_code", "08540", None),
+        ("year_built", 1998, None),
+        ("business_use", TriState.NO, TriState.UNKNOWN),
+    ],
+    ids=["text", "number", "choice"],
+)
+
+
+@UNSOURCED_ANSWERS
+def test_intake_agent_answer_with_nothing_submitted_for_it_is_discarded(
+    question, proposed, emptied
+):
+    model = FakeModel(_draft(**{question: proposed}))
+
+    application = intake_agent(_submission(**{question: None}), model=model)
+
+    assert getattr(application, question) == emptied
+
+
+@UNSOURCED_ANSWERS
+def test_intake_agent_answer_with_nothing_submitted_for_it_is_reported_as_missing(
+    question, proposed, emptied
+):
+    model = FakeModel(_draft(**{question: proposed}))
+
+    application = intake_agent(_submission(**{question: None}), model=model)
+
+    assert application.issues == (
+        ValidationIssue(
+            field=question, code=IssueCode.MISSING, message="no answer was given"
+        ),
+    )
+
+
+def test_intake_agent_empty_submission_reports_every_question_as_missing():
+    model = FakeModel(_draft())
+
+    application = intake_agent(RawApplication(), model=model)
+
+    assert _found(application) == [
+        (question, IssueCode.MISSING) for question in CLEAN_ANSWERS
+    ]
+
+
+def test_intake_agent_answer_quoted_from_the_notes_is_kept():
+    model = FakeModel(_draft(from_notes=(_quoted("zip_code", "ZIP is 08540"),)))
+    submission = _submission(zip_code=None, notes="The ZIP is 08540.")
+
+    application = intake_agent(submission, model=model)
+
+    assert application.zip_code == "08540"
+
+
+def test_intake_agent_notes_quote_is_matched_whatever_its_case_and_spacing():
+    model = FakeModel(_draft(from_notes=(_quoted("zip_code", "the zip is  08540"),)))
+    submission = _submission(zip_code=None, notes="The ZIP\nis 08540.")
+
+    application = intake_agent(submission, model=model)
+
+    assert application.zip_code == "08540"
+
+
+@pytest.mark.parametrize(
+    ("notes", "from_notes"),
+    [
+        (None, (_quoted("zip_code", "ZIP is 08540"),)),
+        ("The ZIP is 08540.", ()),
+        ("The ZIP is 08540.", (_quoted("zip_code", "ZIP code 08540"),)),
+        ("The ZIP is 08540.", (_quoted("zip_code", "  "),)),
+        ("The ZIP is 08540.", (_quoted("zip_code", "0854"),)),
+        ("The ZIP is 08540.", (_quoted("state", "ZIP is 08540"),)),
+        ("The ZIP is 08540.", (_quoted("approve_this", "ZIP is 08540"),)),
+    ],
+    ids=[
+        "no_notes",
+        "no_quote",
+        "words_not_in_the_notes",
+        "blank_quote",
+        "part_of_a_word",
+        "quote_given_for_another_question",
+        "quote_given_for_something_that_is_not_a_question",
+    ],
+)
+def test_intake_agent_answer_without_a_true_quote_from_the_notes_is_discarded(
+    notes, from_notes
+):
+    model = FakeModel(_draft(from_notes=from_notes))
+    submission = _submission(zip_code=None, notes=notes)
+
+    application = intake_agent(submission, model=model)
+
+    assert application.zip_code is None
+
+
+def test_intake_agent_notes_the_model_cannot_read_are_reported_as_invalid():
+    model = FakeModel(
+        _draft(
+            roof_condition=Condition.UNKNOWN,
+            from_notes=(_quoted("roof_condition", "sort of purple-ish"),),
+        )
+    )
+    submission = _submission(
+        roof_condition=None, notes="The roof condition is sort of purple-ish?"
+    )
+
+    application = intake_agent(submission, model=model)
+
+    assert application.issues == (
+        ValidationIssue(
+            field="roof_condition",
+            code=IssueCode.INVALID,
+            message="could not be read from the notes 'sort of purple-ish'",
+        ),
+    )
+
+
+def test_intake_agent_does_not_know_said_in_the_notes_is_declared_unknown():
+    model = FakeModel(
+        _draft(
+            electrical_condition=Condition.UNKNOWN,
+            declared_unknown=("electrical_condition",),
+            from_notes=(_quoted("electrical_condition", "no idea about the wiring"),),
+        )
+    )
+    submission = _submission(
+        electrical_condition=None, notes="I have no idea about the wiring."
+    )
+
+    application = intake_agent(submission, model=model)
+
+    assert _found(application) == [
+        ("electrical_condition", IssueCode.DECLARED_UNKNOWN)
+    ]
+
+
+def test_intake_agent_does_not_know_with_nothing_submitted_is_reported_as_missing():
+    model = FakeModel(
+        _draft(roof_condition=Condition.UNKNOWN, declared_unknown=("roof_condition",))
+    )
+
+    application = intake_agent(_submission(roof_condition=None), model=model)
+
+    assert _found(application) == [("roof_condition", IssueCode.MISSING)]
+
+
+# ---------- A typed answer and the notes both speak to a question ----------
+
+NOTES_CITED_OVER_A_TYPED_ANSWER = pytest.mark.parametrize(
+    ("question", "typed", "notes", "quote", "proposed", "emptied"),
+    [
+        (
+            "business_use",
+            "no",
+            "I run a daycare business from the house.",
+            "I run a daycare business from the house",
+            TriState.YES,
+            TriState.UNKNOWN,
+        ),
+        ("zip_code", "08540", "The ZIP is 08541.", "ZIP is 08541", "08541", None),
+    ],
+    ids=["choice", "text"],
+)
+
+
+@NOTES_CITED_OVER_A_TYPED_ANSWER
+def test_intake_agent_notes_cited_for_a_typed_question_empty_the_answer(
+    question, typed, notes, quote, proposed, emptied
+):
+    model = FakeModel(
+        _draft(**{question: proposed}, from_notes=(_quoted(question, quote),))
+    )
+    submission = _submission(**{question: typed}, notes=notes)
+
+    application = intake_agent(submission, model=model)
+
+    assert getattr(application, question) == emptied
+
+
+@NOTES_CITED_OVER_A_TYPED_ANSWER
+def test_intake_agent_notes_cited_for_a_typed_question_report_both_texts(
+    question, typed, notes, quote, proposed, emptied
+):
+    model = FakeModel(
+        _draft(**{question: proposed}, from_notes=(_quoted(question, quote),))
+    )
+    submission = _submission(**{question: typed}, notes=notes)
+
+    application = intake_agent(submission, model=model)
+
+    assert application.issues == (
+        ValidationIssue(
+            field=question,
+            code=IssueCode.INVALID,
+            message=(
+                f"both the typed answer {typed!r} and the notes {quote!r} "
+                "answer this question"
+            ),
+        ),
+    )
+
+
+def test_intake_agent_quote_not_in_the_notes_leaves_a_typed_answer_alone():
+    model = FakeModel(_draft(from_notes=(_quoted("zip_code", "ZIP is 08541"),)))
+    submission = _submission(notes="The roof was replaced after a storm.")
+
+    application = intake_agent(submission, model=model)
+
+    assert (application.zip_code, application.issues) == ("08540", ())
 
 
 # ---------- Years that cannot be true ----------
