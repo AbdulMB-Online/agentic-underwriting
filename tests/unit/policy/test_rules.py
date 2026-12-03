@@ -243,8 +243,8 @@ def _approved_ho3_v1_rules() -> dict[str, Any]:
             "supported_states": ["CA", "CO", "FL", "IL", "LA", "NJ", "NY", "OK", "TX", "VA"],
             "outcomes": {
                 "unsupported_state": "refer",
-                "not_owner_occupied": "deny",
-                "vacant": "deny",
+                "not_owner_occupied": "refer",
+                "vacant": "refer",
                 "business_use": "refer",
                 "known_damage": "refer",
                 "missing_information": "refer",
