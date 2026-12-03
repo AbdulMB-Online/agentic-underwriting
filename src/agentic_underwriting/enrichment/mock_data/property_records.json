@@ -1,0 +1,98 @@
+[
+  {
+    "street": "100 Example Street",
+    "zip_code": "08540",
+    "property_type": "single_family",
+    "year_built": 1998,
+    "living_area_sqft": 1800,
+    "construction_type": "frame"
+  },
+  {
+    "street": "18 Monument Avenue",
+    "zip_code": "23220",
+    "property_type": "single_family",
+    "year_built": 2008,
+    "living_area_sqft": 2400,
+    "construction_type": "steel"
+  },
+  {
+    "street": "9 Harbor Road",
+    "zip_code": "07102",
+    "property_type": "single_family",
+    "year_built": 1962,
+    "living_area_sqft": 1450,
+    "construction_type": "masonry"
+  },
+  {
+    "street": "77 Lakeview Drive",
+    "zip_code": "32801",
+    "property_type": "single_family",
+    "year_built": 1992,
+    "living_area_sqft": 1950,
+    "construction_type": "frame"
+  },
+  {
+    "street": "42 Maple Ct",
+    "zip_code": "78701",
+    "property_type": "single_family",
+    "year_built": 2004,
+    "living_area_sqft": 2200,
+    "construction_type": "masonry"
+  },
+  {
+    "street": "510 Bayou Lane",
+    "zip_code": "70801",
+    "property_type": "condo",
+    "year_built": 1987,
+    "living_area_sqft": 1650,
+    "construction_type": "masonry_veneer"
+  },
+  {
+    "street": "250 Ocean View Road",
+    "zip_code": "92101",
+    "property_type": "single_family",
+    "year_built": 1975,
+    "living_area_sqft": 2100,
+    "construction_type": "frame"
+  },
+  {
+    "street": "31 Aspen Way",
+    "zip_code": "80302",
+    "property_type": "single_family",
+    "year_built": 2019,
+    "living_area_sqft": 2600,
+    "construction_type": "frame"
+  },
+  {
+    "street": "64 Prairie Lane",
+    "zip_code": "74103",
+    "property_type": "manufactured",
+    "year_built": 2001,
+    "living_area_sqft": 1200,
+    "construction_type": "other"
+  },
+  {
+    "street": "12 Hudson Terrace",
+    "zip_code": "12207",
+    "property_type": "multi_family",
+    "year_built": 1931,
+    "living_area_sqft": 3200,
+    "construction_type": "masonry"
+  },
+  {
+    "street": "5 Cedar Street",
+    "zip_code": "98101",
+    "property_type": "single_family",
+    "year_built": 2010,
+    "living_area_sqft": 1700,
+    "construction_type": "frame"
+  },
+  {
+    "street": "88 Orchard Road",
+    "zip_code": "62701",
+    "property_type": "unknown",
+    "year_built": null,
+    "living_area_sqft": null,
+    "construction_type": "unknown"
+  }
+]

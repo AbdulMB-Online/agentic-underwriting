@@ -1,0 +1,74 @@
+[
+  {
+    "full_name": "Alex Sample",
+    "street": "100 Example Street",
+    "zip_code": "08540",
+    "prior_claims_count_5yr": 0
+  },
+  {
+    "full_name": "Jamie Carter",
+    "street": "18 Monument Avenue",
+    "zip_code": "23220",
+    "prior_claims_count_5yr": 0
+  },
+  {
+    "full_name": "Morgan Lee",
+    "street": "9 Harbor Road",
+    "zip_code": "07102",
+    "prior_claims_count_5yr": 0
+  },
+  {
+    "full_name": "Casey Brooks",
+    "street": "77 Lakeview Drive",
+    "zip_code": "32801",
+    "prior_claims_count_5yr": 3
+  },
+  {
+    "full_name": "Jordan Rivera",
+    "street": "42 Maple Ct",
+    "zip_code": "78701",
+    "prior_claims_count_5yr": 4
+  },
+  {
+    "full_name": "Taylor Morgan",
+    "street": "510 Bayou Lane",
+    "zip_code": "70801",
+    "prior_claims_count_5yr": 4
+  },
+  {
+    "full_name": "Avery Quinn",
+    "street": "250 Ocean View Road",
+    "zip_code": "92101",
+    "prior_claims_count_5yr": 1
+  },
+  {
+    "full_name": "Robin Hayes",
+    "street": "31 Aspen Way",
+    "zip_code": "80302",
+    "prior_claims_count_5yr": 0
+  },
+  {
+    "full_name": "Dana Whitfield",
+    "street": "64 Prairie Lane",
+    "zip_code": "74103",
+    "prior_claims_count_5yr": 2
+  },
+  {
+    "full_name": "Sam Okafor",
+    "street": "12 Hudson Terrace",
+    "zip_code": "12207",
+    "prior_claims_count_5yr": 5
+  },
+  {
+    "full_name": "Lee Navarro",
+    "street": "5 Cedar Street",
+    "zip_code": "98101",
+    "prior_claims_count_5yr": 0
+  },
+  {
+    "full_name": "Pat Sample",
+    "street": "100 Example Street",
+    "zip_code": "08540",
+    "prior_claims_count_5yr": 2
+  }
+]

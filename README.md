@@ -4,7 +4,7 @@ A multi-agent pipeline that assesses HO-3 homeowners insurance applications. Fou
 
 ## Status
 
-The repository currently holds the project foundation (packaging, type checking, the test runner and continuous integration), the [state and memory design](docs/state-design.md), the application contracts, the policy engine, the model adapter, the document reader and the intake agent. The other three agents and the pipeline arrive in later pull requests.
+The repository currently holds the project foundation (packaging, type checking, the test runner and continuous integration), the [state and memory design](docs/state-design.md), the application and enrichment contracts, the policy engine, the model adapter, the document reader, and the intake and enrichment agents. The other two agents and the pipeline arrive in later pull requests.
 
 ## Policy engine
 
@@ -46,6 +46,58 @@ Either way the result says that the document was ignored, and why.
 
 Code confirms that a value has a source and a valid shape. Whether the model read the source correctly is measured by evaluation, which arrives with the cost and latency work.
 
+## Enrichment agent
+
+`enrichment_agent(enrichment_input, model=model, lookups=lookups)` gathers outside evidence about one application, so the pipeline does not rely only on what the applicant declared.
+
+There are four lookups: address, property record, hazard data and claims history. Each sits behind its own small interface, so the agent does not know what answers it.
+
+- The model plans. At each step it picks which lookups to run next, from which inputs exist and how each lookup ended. It is not sent the applicant's details.
+- Plain code decides what really runs: a lookup runs only when its inputs exist, never twice, and never past the step limit. The address lookup runs before the hazard lookup, which needs the region it returns.
+- Every lookup ends with evidence, stamped with its source and the time, or with a gap that says why: `not_found`, `unavailable`, `missing_input` or `not_requested`. A missing record is never replaced with a default.
+- Code compares each declared answer with the fact found. A difference is recorded as a discrepancy with both values. The declared answer is never overwritten.
+
+### Mocked sources
+
+No real data service is called. The four lookups are answered by mocked sources, each reading its own JSON file of made-up records in `src/agentic_underwriting/enrichment/mock_data/`.
+
+- Every person, address and value in those files is invented, and every piece of evidence names a source that starts with `mock_`.
+- The sources are independent, as separate services are: what one knows about an address says nothing about what another knows.
+- A real connector can replace a mock later without changing the agent, because the agent depends only on the lookup interfaces.
+
+The mocked sources can be reached in two ways. The agent cannot tell which it was given.
+
+| Way | How it works | Needs |
+|---|---|---|
+| In-process | The lookups read the JSON files directly | Nothing. The unit tests use this. |
+| Over HTTP | The lookups send real requests to a small mock server, which answers from the same JSON files | The mock server running |
+
+### Mock server
+
+```bash
+uv run uvicorn --factory --port 8600 \
+    agentic_underwriting.enrichment.mock_server:create_app_from_environment
+```
+
+Each source has its own endpoint. Applicant details travel in the request body, never in the URL, so they do not end up in server logs.
+
+| Source | Request |
+|---|---|
+| Address | `POST /address/lookup` |
+| Property records | `POST /property-records/lookup` |
+| Hazard data | `GET /hazard/regions/{region_id}` |
+| Claims history | `POST /claims/lookup` |
+
+An HTTP lookup reads the answer like this: 200 is evidence, a 404 saying "no record" is a missing record, and anything else, a timeout or no connection is reported as the source being unavailable.
+
+A source can be taken down or slowed when the server starts, so a caller meets a real error or a real timeout:
+
+| Setting | Effect |
+|---|---|
+| `MOCK_SERVICES_UNAVAILABLE=hazard,claims` | Those sources answer 503 |
+| `MOCK_SERVICES_SLOW=address` | That source waits before it answers |
+| `MOCK_SERVICES_DELAY_SECONDS=10` | How long a slow source waits |
+
 ## Model access
 
 Every model call goes through one narrow interface, `Model.generate(instructions, content, output_type)`, which returns an answer already in the requested shape together with the token counts.
@@ -70,8 +122,9 @@ A real model call needs two settings. Copy `.env.example` to `.env` and fill the
 |---|---|
 | `ANTHROPIC_API_KEY` | Key for the Anthropic API |
 | `ANTHROPIC_MODEL` | The model every agent calls, `claude-sonnet-5-5` |
+| `MOCK_SERVICES_URL` | Address of the mock server, `http://localhost:8600`. Leave it empty to answer the enrichment lookups in-process. |
 
-The checks below need neither.
+The checks below need none of them.
 
 ## Checks
 
@@ -80,9 +133,15 @@ uv run mypy
 uv run pytest -m "not integration and not slow and not eval and not paid and not live"
 ```
 
-GitHub Actions runs the same commands on every pull request to `main`.
+The integration tests start the mock server on a local port and run the enrichment agent against it over HTTP. They need no key and reach nothing outside the machine:
 
-The live checks send applications to the real model through the adapter and the intake agent: one typed submission, one uploaded document, and the same document with an instruction planted in it. They are never part of continuous integration, and each run makes three paid requests:
+```bash
+uv run pytest -m "integration and not eval and not paid and not live"
+```
+
+GitHub Actions runs all three commands on every pull request to `main`.
+
+The live checks call the real model through the adapter. For the intake agent they send one typed submission, one uploaded document, and the same document with an instruction planted in it. For the enrichment agent they plan the lookups for two cases against the mocked sources. They are never part of continuous integration, and each run makes a handful of small paid requests:
 
 ```bash
 uv run --env-file .env pytest -m "live and paid" -rP
@@ -98,10 +157,12 @@ uv run --env-file .env --group ui streamlit run playground/app.py
 
 The page opens in the browser at `http://localhost:8501` and has two tabs.
 
+If `MOCK_SERVICES_URL` is set, start the mock server first, in a second terminal, with the command under "Mock server" above. The enrichment section of the page says whether its lookups were answered over HTTP or in-process.
+
 | Tab | What it does | Model call |
 |---|---|---|
 | Form | Each answer is picked in its fixed shape and run through the policy engine. Empty a box or pick "unknown" to see how a missing answer is handled. | None |
-| Free text (intake agent) | Answers are typed the way an applicant would write them, or a `.txt` or `.pdf` document that holds them is uploaded. The intake agent turns them into the fixed shape, shown side by side with what was typed, and the result is run through the policy engine. | One paid request per run |
+| Free text (intake and enrichment agents) | Answers are typed the way an applicant would write them, or a `.txt` or `.pdf` document that holds them is uploaded. The intake agent turns them into the fixed shape, shown side by side with what was typed. The enrichment agent then gathers evidence from the mocked sources, and the result is run through the policy engine with the environmental score that was found. | A few paid requests per run |
 
 Sample documents to upload are in `playground/samples/`: an application as text and as a PDF, the same application with an instruction planted in it, and a short letter that is not an application.
 
@@ -116,11 +177,13 @@ The page holds no rules of its own and is a developer aid. Streamlit is installe
 | `src/agentic_underwriting/policy/` | Versioned policy rules, risk scoring and eligibility checks |
 | `src/agentic_underwriting/model/` | The model interface, the Anthropic adapter and the fake used in tests |
 | `src/agentic_underwriting/documents/` | The reader that gets text out of an uploaded file |
+| `src/agentic_underwriting/enrichment/` | The lookup interfaces, the mocked sources, the mock server, the HTTP lookups and the made-up data |
 | `src/agentic_underwriting/agents/` | The agents, each callable on its own |
 | `playground/app.py` | Page for trying an application by hand |
 | `playground/samples/` | Sample documents to upload in the playground |
 | `docs/state-design.md` | State and memory design |
 | `tests/unit/` | Fast tests that need no network or infrastructure |
+| `tests/integration/` | Tests that start the mock server on a local port |
 | `tests/live/` | Checks that call the real model; run by hand only |
 | `.env.example` | The settings a real model call needs, without values |
 | `.github/workflows/ci.yml` | Continuous integration workflow |
