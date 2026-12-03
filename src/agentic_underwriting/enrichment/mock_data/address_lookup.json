@@ -1,0 +1,98 @@
+[
+  {
+    "street": "100 Example Street",
+    "city": "Princeton",
+    "state": "NJ",
+    "zip_code": "08540",
+    "county": "Mercer County",
+    "region_id": "NJ-MERCER"
+  },
+  {
+    "street": "18 Monument Avenue",
+    "city": "Richmond",
+    "state": "VA",
+    "zip_code": "23220",
+    "county": "Richmond City",
+    "region_id": "VA-RICHMOND"
+  },
+  {
+    "street": "9 Harbor Road",
+    "city": "Newark",
+    "state": "NJ",
+    "zip_code": "07102",
+    "county": "Essex County",
+    "region_id": "NJ-ESSEX"
+  },
+  {
+    "street": "77 Lakeview Drive",
+    "city": "Orlando",
+    "state": "FL",
+    "zip_code": "32801",
+    "county": "Orange County",
+    "region_id": "FL-ORANGE"
+  },
+  {
+    "street": "42 Maple Ct",
+    "city": "Austin",
+    "state": "TX",
+    "zip_code": "78701",
+    "county": "Travis County",
+    "region_id": "TX-TRAVIS"
+  },
+  {
+    "street": "510 Bayou Lane",
+    "city": "Baton Rouge",
+    "state": "LA",
+    "zip_code": "70801",
+    "county": "East Baton Rouge Parish",
+    "region_id": "LA-EAST-BATON-ROUGE"
+  },
+  {
+    "street": "200 Sample Avenue",
+    "city": "Chicago",
+    "state": "IL",
+    "zip_code": "60601",
+    "county": "Cook County",
+    "region_id": "IL-COOK"
+  },
+  {
+    "street": "250 Ocean View Road",
+    "city": "San Diego",
+    "state": "CA",
+    "zip_code": "92101",
+    "county": "San Diego County",
+    "region_id": "CA-SAN-DIEGO"
+  },
+  {
+    "street": "31 Aspen Way",
+    "city": "Boulder",
+    "state": "CO",
+    "zip_code": "80302",
+    "county": "Boulder County",
+    "region_id": "CO-BOULDER"
+  },
+  {
+    "street": "64 Prairie Lane",
+    "city": "Tulsa",
+    "state": "OK",
+    "zip_code": "74103",
+    "county": "Tulsa County",
+    "region_id": "OK-TULSA"
+  },
+  {
+    "street": "12 Hudson Terrace",
+    "city": "Albany",
+    "state": "NY",
+    "zip_code": "12207",
+    "county": "Albany County",
+    "region_id": "NY-ALBANY"
+  },
+  {
+    "street": "5 Cedar Street",
+    "city": "Seattle",
+    "state": "WA",
+    "zip_code": "98101",
+    "county": "King County",
+    "region_id": "WA-KING"
+  }
+]
