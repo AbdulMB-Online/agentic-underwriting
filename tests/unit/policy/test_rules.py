@@ -1,0 +1,167 @@
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from agentic_underwriting.policy.rules import HO3_V1_PATH, ScoringRules, load_rules
+
+
+def _valid_rules() -> dict[str, Any]:
+    return {
+        "version": "test_rules",
+        "condition_scores": {"good": 0, "fair": 50, "poor": 100},
+        "roof_age": {
+            "bands": [
+                {"up_to_years": 10, "score": 0},
+                {"up_to_years": 20, "score": 40},
+            ],
+            "older_score": 100,
+        },
+        "building_age": {
+            "bands": [
+                {"up_to_years": 19, "score": 0},
+                {"up_to_years": 49, "score": 30},
+            ],
+            "older_score": 100,
+        },
+        "known_damage_score": 100,
+        "structural_weights": {
+            "roof": 35,
+            "electrical": 15,
+            "plumbing": 15,
+            "building_age": 15,
+            "known_damage": 20,
+        },
+    }
+
+
+def _rules(**overrides: Any) -> ScoringRules:
+    return ScoringRules.model_validate({**_valid_rules(), **overrides})
+
+
+# ---------- ScoringRules ----------
+
+
+def test_scoring_rules_well_formed_rules_are_accepted():
+    rules = _rules()
+
+    assert rules.version == "test_rules"
+
+
+def test_scoring_rules_is_immutable():
+    rules = _rules()
+
+    with pytest.raises(ValidationError):
+        setattr(rules, "version", "changed")
+
+
+def test_scoring_rules_missing_section_raises_validation_error():
+    fields = _valid_rules()
+    del fields["structural_weights"]
+
+    with pytest.raises(ValidationError):
+        ScoringRules.model_validate(fields)
+
+
+def test_scoring_rules_unlisted_section_raises_validation_error():
+    with pytest.raises(ValidationError):
+        _rules(favourite_colour="blue")
+
+
+@pytest.mark.parametrize(
+    ("section", "value"),
+    [
+        ("version", "   "),
+        ("condition_scores", {"good": 0, "fair": 50}),
+        ("condition_scores", {"good": 0, "fair": 50, "poor": 100, "unknown": 100}),
+        ("condition_scores", {"good": 0, "fair": "50", "poor": 100}),
+        ("condition_scores", {"good": 0, "fair": 50.5, "poor": 100}),
+        ("condition_scores", {"good": 0, "fair": 50, "poor": 101}),
+        (
+            "roof_age",
+            {
+                "bands": [
+                    {"up_to_years": 20, "score": 40},
+                    {"up_to_years": 10, "score": 0},
+                ],
+                "older_score": 100,
+            },
+        ),
+        (
+            "roof_age",
+            {"bands": [{"up_to_years": -1, "score": 0}], "older_score": 100},
+        ),
+        (
+            "structural_weights",
+            {
+                "roof": 40,
+                "electrical": 15,
+                "plumbing": 15,
+                "building_age": 15,
+                "known_damage": 20,
+            },
+        ),
+    ],
+    ids=[
+        "blank_version",
+        "condition_without_a_score",
+        "score_for_unknown_condition",
+        "score_as_text",
+        "fractional_score",
+        "score_above_100",
+        "age_bands_out_of_order",
+        "negative_band_age",
+        "weights_not_adding_up_to_100",
+    ],
+)
+def test_scoring_rules_malformed_section_raises_validation_error(section, value):
+    with pytest.raises(ValidationError):
+        _rules(**{section: value})
+
+
+# ---------- load_rules ----------
+
+
+def _approved_ho3_v1_rules() -> dict[str, Any]:
+    return {
+        "version": "ho3_v1",
+        "condition_scores": {"good": 0, "fair": 50, "poor": 100},
+        "roof_age": {
+            "bands": [
+                {"up_to_years": 10, "score": 0},
+                {"up_to_years": 20, "score": 40},
+                {"up_to_years": 30, "score": 70},
+            ],
+            "older_score": 100,
+        },
+        "building_age": {
+            "bands": [
+                {"up_to_years": 19, "score": 0},
+                {"up_to_years": 49, "score": 30},
+                {"up_to_years": 79, "score": 60},
+            ],
+            "older_score": 100,
+        },
+        "known_damage_score": 100,
+        "structural_weights": {
+            "roof": 35,
+            "electrical": 15,
+            "plumbing": 15,
+            "building_age": 15,
+            "known_damage": 20,
+        },
+    }
+
+
+def test_load_rules_shipped_ho3_v1_file_holds_the_approved_rules():
+    rules = load_rules(HO3_V1_PATH)
+
+    assert rules.model_dump(mode="json") == _approved_ho3_v1_rules()
+
+
+def test_load_rules_empty_file_raises_validation_error(tmp_path):
+    rule_file = tmp_path / "empty.yaml"
+    rule_file.write_text("", encoding="utf-8")
+
+    with pytest.raises(ValidationError):
+        load_rules(rule_file)
