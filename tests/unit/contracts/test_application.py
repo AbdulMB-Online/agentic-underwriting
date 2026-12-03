@@ -14,6 +14,7 @@ from agentic_underwriting.contracts.application import (
     RoofMaterial,
     TriState,
     ValidationIssue,
+    impossible_years,
 )
 
 MISSING_ZIP = ValidationIssue(
@@ -201,6 +202,93 @@ def test_normalized_application_surrounding_whitespace_is_removed():
 def test_normalized_application_malformed_value_raises_validation_error(field, value):
     with pytest.raises(ValidationError):
         _application(**{field: value})
+
+
+# ---------- NormalizedApplication: answers that contradict each other ----------
+
+
+def test_normalized_application_roof_year_before_year_built_raises_validation_error():
+    with pytest.raises(ValidationError):
+        _application(roof_replacement_year=2005, year_built=2012)
+
+
+def test_normalized_application_roof_year_equal_to_year_built_is_accepted():
+    application = _application(roof_replacement_year=2012, year_built=2012)
+
+    assert application.roof_replacement_year == 2012
+
+
+@pytest.mark.parametrize(
+    ("roof_replacement_year", "year_built"),
+    [(None, 2012), (2005, None)],
+    ids=["roof_year_missing", "year_built_missing"],
+)
+def test_normalized_application_one_year_missing_is_accepted(
+    roof_replacement_year, year_built
+):
+    application = _application(
+        roof_replacement_year=roof_replacement_year, year_built=year_built
+    )
+
+    assert application.year_built == year_built
+
+
+# ---------- NormalizedApplication: years in the future ----------
+
+
+@pytest.mark.parametrize(
+    "years",
+    [
+        {"year_built": 2027, "roof_replacement_year": None},
+        {"year_built": 1998, "roof_replacement_year": 2027},
+    ],
+    ids=["year_built", "roof_replacement_year"],
+)
+def test_normalized_application_year_after_this_year_raises_validation_error(
+    current_year_is_2026, years
+):
+    with pytest.raises(ValidationError):
+        _application(**years)
+
+
+def test_normalized_application_year_equal_to_this_year_is_accepted(
+    current_year_is_2026,
+):
+    application = _application(year_built=2026, roof_replacement_year=2026)
+
+    assert application.year_built == 2026
+
+
+# ---------- impossible_years ----------
+
+
+@pytest.mark.parametrize(
+    ("year_built", "roof_replacement_year", "questions"),
+    [
+        (1998, 2015, set()),
+        (None, None, set()),
+        (2027, None, {"year_built"}),
+        (1998, 2027, {"roof_replacement_year"}),
+        (2012, 2005, {"year_built", "roof_replacement_year"}),
+        (2027, 2015, {"year_built"}),
+    ],
+    ids=[
+        "possible_years",
+        "no_years",
+        "year_built_in_the_future",
+        "roof_year_in_the_future",
+        "roof_before_the_home",
+        "future_year_built_is_not_also_a_roof_conflict",
+    ],
+)
+def test_impossible_years_names_each_question_with_an_impossible_year(
+    current_year_is_2026, year_built, roof_replacement_year, questions
+):
+    problems = impossible_years(
+        year_built=year_built, roof_replacement_year=roof_replacement_year
+    )
+
+    assert set(problems) == questions
 
 
 # ---------- Validation issues ----------

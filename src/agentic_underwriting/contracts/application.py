@@ -1,7 +1,8 @@
 """Application contracts: the submitted form and its normalized version."""
 
+from datetime import date
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Self
 
 from pydantic import (
     BaseModel,
@@ -10,12 +11,49 @@ from pydantic import (
     NonNegativeInt,
     PositiveInt,
     StringConstraints,
+    model_validator,
 )
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 StateCode = Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]
 ZipCode = Annotated[str, StringConstraints(pattern=r"^\d{5}(-\d{4})?$")]
 Year = Annotated[int, Field(ge=1600, le=2100)]
+
+
+def current_year() -> int:
+    """The year treated as the present when a year answer is checked."""
+    return date.today().year
+
+
+def impossible_years(
+    *, year_built: int | None, roof_replacement_year: int | None
+) -> dict[str, str]:
+    """Year answers that cannot be true, keyed by question, each with the reason.
+
+    A year after the current year is impossible. A roof replaced before the
+    home was built makes both answers impossible, because either may be wrong.
+    """
+    this_year = current_year()
+    problems: dict[str, str] = {}
+    if year_built is not None and year_built > this_year:
+        problems["year_built"] = f"year built {year_built} cannot be in the future"
+    if roof_replacement_year is not None and roof_replacement_year > this_year:
+        problems["roof_replacement_year"] = (
+            f"roof replacement year {roof_replacement_year} cannot be in the future"
+        )
+    if (
+        not problems
+        and year_built is not None
+        and roof_replacement_year is not None
+        and roof_replacement_year < year_built
+    ):
+        conflict = (
+            f"roof replacement year {roof_replacement_year} "
+            f"is before year built {year_built}"
+        )
+        problems["roof_replacement_year"] = conflict
+        problems["year_built"] = conflict
+    return problems
 
 
 class TriState(StrEnum):
@@ -163,3 +201,13 @@ class NormalizedApplication(BaseModel):
     swimming_pool: TriState
 
     issues: tuple[ValidationIssue, ...] = ()
+
+    @model_validator(mode="after")
+    def _years_are_possible(self) -> Self:
+        problems = impossible_years(
+            year_built=self.year_built,
+            roof_replacement_year=self.roof_replacement_year,
+        )
+        if problems:
+            raise ValueError("; ".join(dict.fromkeys(problems.values())))
+        return self

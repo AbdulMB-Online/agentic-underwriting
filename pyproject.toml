@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Multi-agent HO-3 homeowners underwriting pipeline"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "anthropic>=2.16.0",
     "pydantic>=2.14.4",
     "pyyaml>=6.0.4",
 ]
@@ -36,6 +37,7 @@ disallow_untyped_defs = false
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.17.1",
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "types-pyyaml>=6.0.12.20261122",
