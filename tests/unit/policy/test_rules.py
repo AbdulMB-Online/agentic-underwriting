@@ -89,6 +89,13 @@ def test_policy_rules_is_immutable():
         setattr(rules, "version", "changed")
 
 
+def test_policy_rules_condition_scores_cannot_be_changed():
+    rules = _rules()
+
+    with pytest.raises(ValidationError):
+        setattr(rules.condition_scores, "good", 99)
+
+
 def test_policy_rules_missing_section_raises_validation_error():
     fields = _valid_rules()
     del fields["structural_weights"]
