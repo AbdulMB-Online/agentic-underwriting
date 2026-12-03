@@ -34,7 +34,11 @@ import streamlit as st
 from pydantic import ValidationError
 
 from agentic_underwriting.agents.enrichment import enrichment_agent
-from agentic_underwriting.agents.intake import QUESTIONS, intake_agent
+from agentic_underwriting.agents.intake import (
+    MINIMUM_DOCUMENT_ANSWERS,
+    QUESTIONS,
+    intake_agent,
+)
 from agentic_underwriting.agents.recommendation import recommendation_agent
 from agentic_underwriting.agents.risk_scoring import risk_scoring_agent
 from agentic_underwriting.contracts.application import (
@@ -546,6 +550,23 @@ def _free_text_tab() -> None:
             document_text = read_document(uploaded.name, uploaded.getvalue())
         except DocumentRejectedError as error:
             st.error(f"The document was not accepted: {error}.")
+            return
+        # A typed answer always wins, and a document is used only when it
+        # answers enough empty boxes. With too few boxes empty it can never
+        # be used, so the run stops here, before any paid model call.
+        empty_boxes = sum(
+            1 for question in QUESTIONS if submitted_text[question] is None
+        )
+        if empty_boxes < MINIMUM_DOCUMENT_ANSWERS:
+            st.error(
+                f"The document would not be used, so nothing was sent to the model. "
+                f"A typed answer always wins, and only {empty_boxes} of the boxes "
+                f"above are empty. A document must answer at least "
+                f"{MINIMUM_DOCUMENT_ANSWERS} empty boxes.\n\n"
+                f"To use the document, choose **{START_WITH_DOCUMENT}** at the top "
+                "of this tab and upload it again. To run the typed answers, "
+                "remove the file."
+            )
             return
         with st.expander(f"Text read from {uploaded.name}"):
             st.text(document_text)
