@@ -4,7 +4,7 @@ A multi-agent pipeline that assesses HO-3 homeowners insurance applications. Fou
 
 ## Status
 
-The repository currently holds the project foundation (packaging, type checking, the test runner and continuous integration), the [state and memory design](docs/state-design.md), the application and enrichment contracts, the policy engine, the model adapter, the document reader, and the intake and enrichment agents. The other two agents and the pipeline arrive in later pull requests.
+The repository currently holds the project foundation (packaging, type checking, the test runner and continuous integration), the [state and memory design](docs/state-design.md), the contracts, the policy engine, the model adapter, the document reader, and the intake, enrichment and risk scoring agents. The recommendation agent and the pipeline arrive in later pull requests.
 
 ## Policy engine
 
@@ -12,9 +12,23 @@ The policy engine scores an application and checks its eligibility with plain co
 
 - The numbers behind every score and eligibility outcome live in a versioned rule file, `src/agentic_underwriting/policy/ho3_v1.yaml`. The file is validated when it loads, and a malformed file is rejected.
 - A rule change is made as a new versioned file. Each result records the rule version that produced it.
-- A missing or unknown answer is never scored or treated as eligible. It is reported, so the case can go to an underwriter.
+- A missing or unknown answer is never treated as eligible or as low risk. It is reported, so the case can go to an underwriter. Under version 1 of the rules it is not scored, so there is no total.
 - One blank answer has a rule: a blank roof replacement year is scored from the year the home was built, the oldest the roof can be, and the result says so.
 - A completeness check lists every required question the applicant left unanswered.
+
+Version 2 of the rule file, `ho3_v2.yaml`, adds how evidence from the enrichment agent is used. Version 1 is unchanged, and under it evidence is ignored.
+
+| Situation | Rule in version 2 |
+|---|---|
+| The applicant's answer and a record disagree | The one that gives the higher risk is scored. A tie leaves the applicant's answer. |
+| The applicant left an answer empty and a record has it | The record's value is scored |
+| The record shows a property type that is not supported | Eligibility finding: refer |
+| No record confirms the property type | Eligibility finding: refer |
+| A part cannot be scored, because an answer or a record is missing | It is scored at a stated middle value, 50, so that a provisional total can be shown. The total is marked provisional and each assumed part is reported. |
+
+A provisional score exists to give a reviewer a number to work from. It is never treated as a measurement and never leads to an approval: the case is referred, with a note naming each part to check.
+
+The applicant's answers are never changed. Every value scored in place of an answer, and every part scored at an assumed value, is listed as an adjustment with the score: the question, what was entered, what was scored, the source and the reason. The score as the applicant declared things is kept beside the score that stands, so the effect of each adjustment can be seen.
 
 ## Intake agent
 
@@ -98,6 +112,17 @@ A source can be taken down or slowed when the server starts, so a caller meets a
 | `MOCK_SERVICES_SLOW=address` | That source waits before it answers |
 | `MOCK_SERVICES_DELAY_SECONDS=10` | How long a slow source waits |
 
+## Risk scoring agent
+
+`risk_scoring_agent(risk_scoring_input, model=model, rules=rules)` assesses one case from its application and its evidence.
+
+- The policy engine computes everything that decides the case: which values are scored, the score, the eligibility findings and what is unanswered. That happens before the model is asked, and the model cannot change any of it.
+- The model then explains each of the four parts of the score in plain words for an underwriter. It is shown scores and the values behind them, not the applicant's name or address.
+- Code checks that there is exactly one explanation for each part. Anything else is rejected as an invalid model answer.
+- The result carries the adjustments, and the discrepancies and gaps from enrichment, so the next agent has everything that was not taken at face value in one place.
+
+The explanations are the model's own wording. Code checks their structure, not their accuracy; that is measured by evaluation.
+
 ## Model access
 
 Every model call goes through one narrow interface, `Model.generate(instructions, content, output_type)`, which returns an answer already in the requested shape together with the token counts.
@@ -141,7 +166,7 @@ uv run pytest -m "integration and not eval and not paid and not live"
 
 GitHub Actions runs all three commands on every pull request to `main`.
 
-The live checks call the real model through the adapter. For the intake agent they send one typed submission, one uploaded document, and the same document with an instruction planted in it. For the enrichment agent they plan the lookups for two cases against the mocked sources. They are never part of continuous integration, and each run makes a handful of small paid requests:
+The live checks call the real model through the adapter. For the intake agent they send one typed submission, one uploaded document, and the same document with an instruction planted in it. For the enrichment agent they plan the lookups for two cases against the mocked sources. For the risk scoring agent they explain two computed scores. They are never part of continuous integration, and each run makes a handful of small paid requests:
 
 ```bash
 uv run --env-file .env pytest -m "live and paid" -rP
@@ -162,7 +187,7 @@ If `MOCK_SERVICES_URL` is set, start the mock server first, in a second terminal
 | Tab | What it does | Model call |
 |---|---|---|
 | Form | Each answer is picked in its fixed shape and run through the policy engine. Empty a box or pick "unknown" to see how a missing answer is handled. | None |
-| Free text (intake and enrichment agents) | Answers are typed the way an applicant would write them, or a `.txt` or `.pdf` document that holds them is uploaded. The intake agent turns them into the fixed shape, shown side by side with what was typed. The enrichment agent then gathers evidence from the mocked sources, and the result is run through the policy engine with the environmental score that was found. | A few paid requests per run |
+| Free text (three agents) | Answers are typed the way an applicant would write them, or a `.txt` or `.pdf` document that holds them is uploaded. The intake agent turns them into the fixed shape, shown side by side with what was typed. The enrichment agent gathers evidence from the mocked sources. The risk scoring agent scores the case with that evidence, lists every value it scored in place of what was entered, and explains each part of the score. | A few paid requests per run |
 
 Sample documents to upload are in `playground/samples/`: an application as text and as a PDF, the same application with an instruction planted in it, and a short letter that is not an application.
 
