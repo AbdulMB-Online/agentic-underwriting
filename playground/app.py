@@ -16,8 +16,9 @@ Two tabs:
 - Free text: type answers the way an applicant would, or upload a .txt or
   .pdf document that holds them. The intake agent calls the real model to
   turn them into the fixed shape. The enrichment agent then gathers evidence
-  from four mocked sources, and the risk scoring agent scores the case with
-  that evidence and explains the score. Each run makes a few paid requests.
+  from four mocked sources, the risk scoring agent scores the case with
+  that evidence, and the recommendation agent gives the advisory decision.
+  Each run makes a few paid requests.
 
 Sample documents to upload are in playground/samples/.
 
@@ -34,6 +35,7 @@ from pydantic import ValidationError
 
 from agentic_underwriting.agents.enrichment import enrichment_agent
 from agentic_underwriting.agents.intake import QUESTIONS, intake_agent
+from agentic_underwriting.agents.recommendation import recommendation_agent
 from agentic_underwriting.agents.risk_scoring import risk_scoring_agent
 from agentic_underwriting.contracts.application import (
     Condition,
@@ -51,6 +53,7 @@ from agentic_underwriting.contracts.enrichment import (
     GapReason,
     Lookup,
 )
+from agentic_underwriting.contracts.recommendation import UnderwritingRecommendation
 from agentic_underwriting.contracts.risk import RiskAssessment, RiskScoringInput
 from agentic_underwriting.documents.reader import (
     DocumentRejectedError,
@@ -70,6 +73,7 @@ from agentic_underwriting.model.anthropic_adapter import (
 )
 from agentic_underwriting.model.interface import ModelError
 from agentic_underwriting.policy.completeness import check_completeness
+from agentic_underwriting.policy.decision import Colour
 from agentic_underwriting.policy.eligibility import check_eligibility
 from agentic_underwriting.policy.rules import HO3_V2_PATH, load_rules
 from agentic_underwriting.policy.scoring import score_risk
@@ -204,6 +208,41 @@ def _show_enrichment(result: EnrichmentResult) -> None:
         )
     if not result.discrepancies:
         st.success("No declared answer disagrees with a record that was found.")
+
+
+def _show_recommendation(recommendation: UnderwritingRecommendation) -> None:
+    st.divider()
+    st.subheader("Recommendation agent")
+    st.caption(
+        "Advisory only. The rules give the least strict decision allowed, the "
+        "model reviews the case, and the stricter of the two stands."
+    )
+    banner, light = {
+        Colour.GREEN: (st.success, "\U0001f7e2"),
+        Colour.YELLOW: (st.warning, "\U0001f7e1"),
+        Colour.RED: (st.error, "\U0001f534"),
+    }[recommendation.colour]
+    banner(
+        f"{light} {recommendation.colour.value.capitalize()}: "
+        f"**{recommendation.decision.value.upper()}**"
+    )
+    rules_say, reviewer_says = st.columns(2)
+    rules_say.metric("Rules allow", recommendation.rule_decision.value)
+    reviewer_says.metric("Model reviewer", recommendation.reviewer_decision.value)
+
+    st.markdown("**Reasons**")
+    if recommendation.reasons:
+        for reason in recommendation.reasons:
+            st.write(f"- {_label(reason.code)}: {reason.detail}")
+    else:
+        st.write("Nothing was found against the case.")
+    st.markdown("**Rationale** (written by the model)")
+    st.write(recommendation.rationale)
+    st.markdown("**Next actions** (written by the model)")
+    for action in recommendation.next_actions:
+        st.write(f"- {action}")
+    with st.expander("Full recommendation"):
+        st.json(recommendation.model_dump(mode="json"))
 
 
 def _show_assessment(assessment: RiskAssessment) -> None:
@@ -443,8 +482,9 @@ def _free_text_tab() -> None:
         "Type answers the way an applicant would, or upload a document that "
         "holds them. The intake agent asks the model to turn them into the "
         "fixed shape, and plain code checks every value. The enrichment agent "
-        "then gathers evidence from four mocked sources, and the risk scoring "
-        "agent scores the case with it. Each run makes a few paid model calls."
+        "then gathers evidence from four mocked sources, the risk scoring "
+        "agent scores the case with it, and the recommendation agent gives "
+        "the advisory decision. Each run makes a few paid model calls."
     )
     st.info(
         "A typed answer always wins. The notes and the document are read only "
@@ -541,6 +581,8 @@ def _free_text_tab() -> None:
                 model=model,
                 rules=rules,
             )
+        with st.spinner("Recommendation agent: reviewing the case..."):
+            recommendation = recommendation_agent(assessment, model=model)
     except ModelError as error:
         st.error(f"The model gave no usable answer. {type(error).__name__}: {error}")
         return
@@ -566,6 +608,7 @@ def _free_text_tab() -> None:
 
     _show_enrichment(enrichment)
     _show_assessment(assessment)
+    _show_recommendation(recommendation)
 
 
 st.set_page_config(page_title="Underwriting playground", layout="wide")
@@ -583,7 +626,7 @@ else:
     lookups = mock_lookups(load_mock_data(MOCK_DATA_PATH))
     answered_by = "in-process mocks, with no server"
 
-form_tab, free_text_tab = st.tabs(["Form", "Free text (three agents)"])
+form_tab, free_text_tab = st.tabs(["Form", "Free text (four agents)"])
 with form_tab:
     _form_tab()
 with free_text_tab:
