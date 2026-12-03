@@ -16,8 +16,8 @@ Two tabs:
 - Free text: type answers the way an applicant would, or upload a .txt or
   .pdf document that holds them. The intake agent calls the real model to
   turn them into the fixed shape. The enrichment agent then gathers evidence
-  from four mocked sources, and the result is run through the policy engine.
-  Each run makes a few paid requests.
+  from four mocked sources, and the risk scoring agent scores the case with
+  that evidence and explains the score. Each run makes a few paid requests.
 
 Sample documents to upload are in playground/samples/.
 
@@ -34,6 +34,7 @@ from pydantic import ValidationError
 
 from agentic_underwriting.agents.enrichment import enrichment_agent
 from agentic_underwriting.agents.intake import QUESTIONS, intake_agent
+from agentic_underwriting.agents.risk_scoring import risk_scoring_agent
 from agentic_underwriting.contracts.application import (
     Condition,
     ConstructionType,
@@ -50,6 +51,7 @@ from agentic_underwriting.contracts.enrichment import (
     GapReason,
     Lookup,
 )
+from agentic_underwriting.contracts.risk import RiskAssessment, RiskScoringInput
 from agentic_underwriting.documents.reader import (
     DocumentRejectedError,
     read_document,
@@ -69,7 +71,7 @@ from agentic_underwriting.model.anthropic_adapter import (
 from agentic_underwriting.model.interface import ModelError
 from agentic_underwriting.policy.completeness import check_completeness
 from agentic_underwriting.policy.eligibility import check_eligibility
-from agentic_underwriting.policy.rules import HO3_V1_PATH, load_rules
+from agentic_underwriting.policy.rules import HO3_V2_PATH, load_rules
 from agentic_underwriting.policy.scoring import score_risk
 
 WHOLE_NUMBER_ANSWERS = (
@@ -204,11 +206,77 @@ def _show_enrichment(result: EnrichmentResult) -> None:
         st.success("No declared answer disagrees with a record that was found.")
 
 
+def _show_assessment(assessment: RiskAssessment) -> None:
+    score, as_declared = assessment.score, assessment.score_as_declared
+    explained = {note.factor.value: note.text for note in assessment.explanations}
+
+    st.divider()
+    st.subheader("Risk scoring agent")
+    st.caption(
+        f"Rule version: {score.rules_version}. The numbers are computed by the "
+        "policy engine. The explanations are written by the model."
+    )
+    total, band, declared = st.columns(3)
+    total.metric(
+        "Total (provisional)" if score.provisional else "Total", _shown(score.total)
+    )
+    band.metric("Band", "none" if score.band is None else _label(score.band))
+    declared.metric("Total as declared", _shown(as_declared.total))
+    if score.provisional:
+        st.warning(
+            "This score is provisional. These parts could not be scored and were "
+            f"given an assumed middle value: {', '.join(score.unscored)}. Review "
+            "additional documents for them before deciding. A provisional score "
+            "never leads to an approval."
+        )
+
+    parts = ("structural", "environmental", "claims", "safety")
+    st.table(
+        {
+            "Part": [part.capitalize() for part in parts],
+            "Score": [_shown(getattr(score, part)) for part in parts],
+            "As declared": [_shown(getattr(as_declared, part)) for part in parts],
+            "Explanation": [explained[part] for part in parts],
+        }
+    )
+    if score.unscored and not score.provisional:
+        st.warning("Could not score: " + ", ".join(score.unscored))
+
+    st.markdown("**Values scored in place of what the applicant entered**")
+    if assessment.adjustments:
+        for change in assessment.adjustments:
+            st.warning(
+                f"**{change.question}**: entered {_answer_shown(change.declared)}, "
+                f"scored {change.scored} ({_label(change.reason)}, "
+                f"from {change.source})"
+            )
+    else:
+        st.success("None. Every scored value is what the applicant entered.")
+
+    completeness_panel, eligibility_panel = st.columns(2)
+    with completeness_panel:
+        st.markdown("**Completeness**")
+        if assessment.completeness.unanswered:
+            st.warning("Unanswered: " + ", ".join(assessment.completeness.unanswered))
+        else:
+            st.success("Every required question is answered.")
+    with eligibility_panel:
+        st.markdown("**Eligibility**")
+        if assessment.eligibility.findings:
+            for finding in assessment.eligibility.findings:
+                st.warning(
+                    f"{finding.rule.value}: {finding.outcome.value} "
+                    f"(from {finding.field})"
+                )
+        else:
+            st.success("No findings.")
+
+    with st.expander("Full assessment"):
+        st.json(assessment.model_dump(mode="json"))
+
+
 def _show_policy_results(
-    application: NormalizedApplication,
-    environmental_score: int | None,
-    assessment_year: int,
-    enrichment: EnrichmentResult | None = None,
+    application: NormalizedApplication, environmental_score: int, assessment_year: int
 ) -> None:
     completeness = check_completeness(application, rules)
     eligibility = check_eligibility(application, rules)
@@ -244,7 +312,10 @@ def _show_policy_results(
     with score_panel:
         st.subheader("Risk score")
         total, band = st.columns(2)
-        total.metric("Total", _shown(score.total))
+        total.metric(
+            "Total (provisional)" if score.provisional else "Total",
+            _shown(score.total),
+        )
         band.metric("Band", "none" if score.band is None else _label(score.band))
         st.table(
             {
@@ -257,7 +328,11 @@ def _show_policy_results(
                 ],
             }
         )
-        if score.unscored:
+        if score.provisional:
+            st.warning(
+                "Provisional. Assumed a middle value for: " + ", ".join(score.unscored)
+            )
+        elif score.unscored:
             st.warning("Could not score: " + ", ".join(score.unscored))
         for assumption in score.assumptions:
             st.info(f"Assumption used: {_label(assumption)}")
@@ -269,11 +344,6 @@ def _show_policy_results(
                 "completeness": completeness.model_dump(mode="json"),
                 "eligibility": eligibility.model_dump(mode="json"),
                 "score": score.model_dump(mode="json"),
-                **(
-                    {"enrichment": enrichment.model_dump(mode="json")}
-                    if enrichment is not None
-                    else {}
-                ),
             }
         )
 
@@ -373,8 +443,8 @@ def _free_text_tab() -> None:
         "Type answers the way an applicant would, or upload a document that "
         "holds them. The intake agent asks the model to turn them into the "
         "fixed shape, and plain code checks every value. The enrichment agent "
-        "then gathers evidence from four mocked sources. Each run makes a few "
-        "paid model calls."
+        "then gathers evidence from four mocked sources, and the risk scoring "
+        "agent scores the case with it. Each run makes a few paid model calls."
     )
     st.info(
         "A typed answer always wins. The notes and the document are read only "
@@ -460,6 +530,17 @@ def _free_text_tab() -> None:
                 model=model,
                 lookups=lookups,
             )
+        with st.spinner("Risk scoring agent: scoring and explaining..."):
+            assessment = risk_scoring_agent(
+                RiskScoringInput(
+                    case_id="playground",
+                    application=application,
+                    enrichment=enrichment,
+                    assessment_year=assessment_year,
+                ),
+                model=model,
+                rules=rules,
+            )
     except ModelError as error:
         st.error(f"The model gave no usable answer. {type(error).__name__}: {error}")
         return
@@ -484,22 +565,13 @@ def _free_text_tab() -> None:
         st.success("No issues.")
 
     _show_enrichment(enrichment)
-
-    # A score is used only when the hazard source gave one. Without it the
-    # environmental part stays unscored; it is never treated as zero.
-    hazard = enrichment.hazard
-    _show_policy_results(
-        application,
-        hazard.environmental_score if hazard is not None else None,
-        assessment_year,
-        enrichment,
-    )
+    _show_assessment(assessment)
 
 
 st.set_page_config(page_title="Underwriting playground", layout="wide")
 st.title("Underwriting playground")
 
-rules = load_rules(HO3_V1_PATH)
+rules = load_rules(HO3_V2_PATH)
 
 # With the mock server's address set, the lookups go over HTTP. Without it
 # they are answered in-process from the same data files.
@@ -511,7 +583,7 @@ else:
     lookups = mock_lookups(load_mock_data(MOCK_DATA_PATH))
     answered_by = "in-process mocks, with no server"
 
-form_tab, free_text_tab = st.tabs(["Form", "Free text (intake and enrichment agents)"])
+form_tab, free_text_tab = st.tabs(["Form", "Free text (three agents)"])
 with form_tab:
     _form_tab()
 with free_text_tab:
