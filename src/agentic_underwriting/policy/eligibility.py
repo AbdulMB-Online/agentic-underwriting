@@ -9,6 +9,7 @@ from agentic_underwriting.contracts.application import (
     OccupancyType,
     TriState,
 )
+from agentic_underwriting.contracts.enrichment import PropertyEvidence, PropertyType
 from agentic_underwriting.policy.rules import EligibilityOutcome, PolicyRules
 
 
@@ -19,6 +20,9 @@ class EligibilityRule(StrEnum):
     BUSINESS_USE = "ELIG-BUSINESS-USE"
     KNOWN_DAMAGE = "ELIG-KNOWN-DAMAGE"
     MISSING_INFORMATION = "ELIG-MISSING-INFORMATION"
+    UNSUPPORTED_PROPERTY_TYPE = "ELIG-UNSUPPORTED-PROPERTY-TYPE"
+    UNVERIFIED_PROPERTY_TYPE = "ELIG-UNVERIFIED-PROPERTY-TYPE"
+    PROVISIONAL_SCORE = "ELIG-PROVISIONAL-SCORE"
 
 
 class EligibilityFinding(BaseModel):
@@ -92,3 +96,32 @@ def check_eligibility(
             report(rule, outcome, field)
 
     return EligibilityResult(rules_version=rules.version, findings=tuple(findings))
+
+
+def check_property_type(
+    property_record: PropertyEvidence | None, rules: PolicyRules
+) -> tuple[EligibilityFinding, ...]:
+    """The finding, if any, about the kind of property on record.
+
+    The application form does not ask for the property type, so it can only
+    come from a record. Rules that list no supported types do not check it.
+    """
+    supported = rules.eligibility.supported_property_types
+    outcomes = rules.eligibility.outcomes
+    if (
+        supported is None
+        or outcomes.unsupported_property_type is None
+        or outcomes.unverified_property_type is None
+    ):
+        return ()
+
+    found = None if property_record is None else property_record.property_type
+    if found is None or found is PropertyType.UNKNOWN:
+        rule = EligibilityRule.UNVERIFIED_PROPERTY_TYPE
+        outcome = outcomes.unverified_property_type
+    elif found not in supported:
+        rule = EligibilityRule.UNSUPPORTED_PROPERTY_TYPE
+        outcome = outcomes.unsupported_property_type
+    else:
+        return ()
+    return (EligibilityFinding(rule=rule, outcome=outcome, field="property_type"),)
