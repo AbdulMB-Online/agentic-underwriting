@@ -63,7 +63,7 @@ that its score is an assumption and not a measurement, and say that the reviewer
 should check additional documents for it before deciding.
 - If the part is null, say that it could not be scored and what was missing.
 - Use only the numbers and facts in the document. Do not estimate or add any.
-- Do not say whether the application should be approved, referred or denied. \
+- Do not say whether the application should be approved, referred or declined. \
 Another step decides that.
 """
 
