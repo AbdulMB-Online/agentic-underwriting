@@ -1,8 +1,19 @@
+from typing import Any
+
 import pytest
 
-from agentic_underwriting.contracts.application import Condition, TriState
+from agentic_underwriting.contracts.application import (
+    Condition,
+    ConstructionType,
+    HeatingSystem,
+    NormalizedApplication,
+    OccupancyType,
+    RoofMaterial,
+    TriState,
+)
 from agentic_underwriting.policy.rules import RiskBand, ScoringRules
 from agentic_underwriting.policy.scoring import (
+    RiskScore,
     building_age_score,
     claims_score,
     condition_score,
@@ -11,6 +22,7 @@ from agentic_underwriting.policy.scoring import (
     roof_age_score,
     roof_score,
     safety_score,
+    score_risk,
     smoke_detector_score,
     structural_score,
     swimming_pool_score,
@@ -82,6 +94,35 @@ def _structural_parts(**overrides: int | None) -> dict[str, int | None]:
 def _safety_parts(**overrides: int | None) -> dict[str, int | None]:
     parts: dict[str, int | None] = {"smoke_detectors": 0, "swimming_pool": 0}
     return {**parts, **overrides}
+
+
+def _application(**overrides: Any) -> NormalizedApplication:
+    # Every answer scores 0 in ASSESSMENT_YEAR, so a test changes only what it checks.
+    fields: dict[str, Any] = {
+        "full_name": "Alex Sample",
+        "street": "100 Example Street",
+        "city": "Princeton",
+        "state": "NJ",
+        "zip_code": "08540",
+        "occupancy_type": OccupancyType.OWNER_OCCUPIED_PRIMARY,
+        "business_use": TriState.NO,
+        "vacant": TriState.NO,
+        "roof_replacement_year": 2020,
+        "roof_condition": Condition.GOOD,
+        "electrical_condition": Condition.GOOD,
+        "plumbing_condition": Condition.GOOD,
+        "known_damage": TriState.NO,
+        "requested_dwelling_coverage": 350_000,
+        "prior_claims_count_5yr": 0,
+        "year_built": 2015,
+        "living_area_sqft": 1800,
+        "construction_type": ConstructionType.FRAME,
+        "roof_material": RoofMaterial.ASPHALT_SHINGLE,
+        "heating_system": HeatingSystem.CENTRAL_FURNACE,
+        "smoke_detectors": TriState.YES,
+        "swimming_pool": TriState.NO,
+    }
+    return NormalizedApplication(**{**fields, **overrides})
 
 
 def _total_parts(**overrides: float | None) -> dict[str, float | None]:
@@ -455,3 +496,205 @@ def test_risk_band_total_falls_in_its_band(total, expected):
     band = risk_band(total, RULES)
 
     assert band is expected
+
+
+def test_score_risk_lowest_risk_application_totals_zero():
+    application = _application()
+
+    result = score_risk(
+        application,
+        environmental_score=0,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=RULES,
+    )
+
+    assert result.total == 0
+
+
+def test_score_risk_mixed_application_reports_every_score():
+    application = _application(
+        roof_replacement_year=2000,
+        electrical_condition=Condition.FAIR,
+        year_built=1990,
+        prior_claims_count_5yr=1,
+        swimming_pool=TriState.YES,
+    )
+
+    result = score_risk(
+        application,
+        environmental_score=50,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=RULES,
+    )
+
+    assert result == RiskScore(
+        rules_version="test_rules",
+        total=40.6,
+        band=RiskBand.MODERATE,
+        structural=36.5,
+        environmental=50,
+        claims=40,
+        safety=30,
+        unscored=(),
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "expected_total"),
+    [
+        ("roof_replacement_year", 1990, 14),
+        ("roof_condition", Condition.POOR, 14),
+        ("electrical_condition", Condition.POOR, 6),
+        ("plumbing_condition", Condition.POOR, 6),
+        ("year_built", 1900, 6),
+        ("known_damage", TriState.YES, 8),
+        ("prior_claims_count_5yr", 3, 20),
+        ("smoke_detectors", TriState.NO, 4),
+        ("swimming_pool", TriState.YES, 3),
+    ],
+    ids=[
+        "old_roof",
+        "poor_roof",
+        "poor_electrical",
+        "poor_plumbing",
+        "old_building",
+        "known_damage",
+        "three_claims",
+        "no_smoke_detectors",
+        "swimming_pool",
+    ],
+)
+def test_score_risk_single_risky_answer_adds_its_share_to_the_total(
+    field, value, expected_total
+):
+    application = _application(**{field: value})
+
+    result = score_risk(
+        application,
+        environmental_score=0,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=RULES,
+    )
+
+    assert result.total == expected_total
+
+
+def test_score_risk_environmental_score_adds_its_share_to_the_total():
+    application = _application()
+
+    result = score_risk(
+        application,
+        environmental_score=100,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=RULES,
+    )
+
+    assert result.total == 30
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "part"),
+    [
+        ("roof_replacement_year", None, "roof"),
+        ("roof_condition", Condition.UNKNOWN, "roof"),
+        ("electrical_condition", Condition.UNKNOWN, "electrical"),
+        ("plumbing_condition", Condition.UNKNOWN, "plumbing"),
+        ("year_built", None, "building_age"),
+        ("known_damage", TriState.UNKNOWN, "known_damage"),
+        ("prior_claims_count_5yr", None, "claims"),
+        ("smoke_detectors", TriState.UNKNOWN, "smoke_detectors"),
+        ("swimming_pool", TriState.UNKNOWN, "swimming_pool"),
+    ],
+    ids=[
+        "missing_roof_year",
+        "unknown_roof_condition",
+        "unknown_electrical",
+        "unknown_plumbing",
+        "missing_year_built",
+        "unknown_damage",
+        "missing_claims_count",
+        "unknown_smoke_detectors",
+        "unknown_pool",
+    ],
+)
+def test_score_risk_missing_fact_names_the_unscored_part(field, value, part):
+    application = _application(**{field: value})
+
+    result = score_risk(
+        application,
+        environmental_score=0,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=RULES,
+    )
+
+    assert result.unscored == (part,)
+
+
+def test_score_risk_several_missing_facts_names_every_unscored_part():
+    application = _application(roof_replacement_year=None, prior_claims_count_5yr=None)
+
+    result = score_risk(
+        application,
+        environmental_score=0,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=RULES,
+    )
+
+    assert result.unscored == ("roof", "claims")
+
+
+def test_score_risk_missing_fact_gives_no_total():
+    application = _application(roof_replacement_year=None)
+
+    result = score_risk(
+        application,
+        environmental_score=0,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=RULES,
+    )
+
+    assert result.total is None
+
+
+def test_score_risk_missing_fact_gives_no_band():
+    application = _application(roof_replacement_year=None)
+
+    result = score_risk(
+        application,
+        environmental_score=0,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=RULES,
+    )
+
+    assert result.band is None
+
+
+def test_score_risk_missing_fact_still_reports_the_scored_categories():
+    application = _application(roof_replacement_year=None, prior_claims_count_5yr=1)
+
+    result = score_risk(
+        application,
+        environmental_score=0,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=RULES,
+    )
+
+    assert result.claims == 40
+
+
+@pytest.mark.parametrize(
+    "environmental_score", [None, -1, 101], ids=["missing", "below_0", "above_100"]
+)
+def test_score_risk_unusable_environmental_score_is_named_as_unscored(
+    environmental_score,
+):
+    application = _application()
+
+    result = score_risk(
+        application,
+        environmental_score=environmental_score,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=RULES,
+    )
+
+    assert result.unscored == ("environmental",)
