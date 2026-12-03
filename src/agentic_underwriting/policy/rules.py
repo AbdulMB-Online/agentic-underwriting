@@ -13,8 +13,10 @@ from agentic_underwriting.contracts.application import (
     StateCode,
     Text,
 )
+from agentic_underwriting.contracts.enrichment import PropertyType
 
 HO3_V1_PATH = Path(__file__).with_name("ho3_v1.yaml")
+HO3_V2_PATH = Path(__file__).with_name("ho3_v2.yaml")
 
 Score = Annotated[int, Field(strict=True, ge=0, le=100)]
 Weight = Annotated[int, Field(strict=True, ge=0, le=100)]
@@ -115,7 +117,12 @@ class RiskBands(_RulesModel):
 
 
 class EligibilityOutcomes(_RulesModel):
-    """What happens to an application that meets each condition."""
+    """What happens to an application that meets each condition.
+
+    The two property type outcomes exist only in rule versions that check
+    the property type, and the provisional score outcome only in versions
+    that give a score for a missing part.
+    """
 
     unsupported_state: EligibilityOutcome
     not_owner_occupied: EligibilityOutcome
@@ -123,11 +130,38 @@ class EligibilityOutcomes(_RulesModel):
     business_use: EligibilityOutcome
     known_damage: EligibilityOutcome
     missing_information: EligibilityOutcome
+    unsupported_property_type: EligibilityOutcome | None = None
+    unverified_property_type: EligibilityOutcome | None = None
+    provisional_score: EligibilityOutcome | None = None
 
 
 class EligibilityRules(_RulesModel):
     supported_states: Annotated[tuple[StateCode, ...], Field(min_length=1)]
+    supported_property_types: (
+        Annotated[tuple[PropertyType, ...], Field(min_length=1)] | None
+    ) = None
     outcomes: EligibilityOutcomes
+
+    @model_validator(mode="after")
+    def _property_type_rules_come_together(self) -> Self:
+        outcomes = (
+            self.outcomes.unsupported_property_type,
+            self.outcomes.unverified_property_type,
+        )
+        checks_the_type = self.supported_property_types is not None
+        if any((outcome is not None) != checks_the_type for outcome in outcomes):
+            raise ValueError(
+                "supported_property_types and both property type outcomes "
+                "must be given together"
+            )
+        return self
+
+
+class EvidenceRules(_RulesModel):
+    """How evidence found by enrichment is used in scoring."""
+
+    score_higher_risk_on_disagreement: Annotated[bool, Field(strict=True)]
+    fill_blank_from_record: Annotated[bool, Field(strict=True)]
 
 
 class PolicyRules(_RulesModel):
@@ -148,6 +182,22 @@ class PolicyRules(_RulesModel):
     risk_bands: RiskBands
     eligibility: EligibilityRules
     required_answers: tuple[str, ...]
+    # Absent in rule versions written before evidence was used in scoring.
+    evidence: EvidenceRules | None = None
+    # The score assumed for a part that cannot be scored. Absent in rule
+    # versions that give no total when a part is missing.
+    missing_part_score: Score | None = None
+
+    @model_validator(mode="after")
+    def _a_provisional_score_has_its_outcome(self) -> Self:
+        gives_a_score = self.missing_part_score is not None
+        has_an_outcome = self.eligibility.outcomes.provisional_score is not None
+        if gives_a_score != has_an_outcome:
+            raise ValueError(
+                "missing_part_score and the provisional_score outcome "
+                "must be given together"
+            )
+        return self
 
     @field_validator("required_answers")
     @classmethod
