@@ -4,7 +4,7 @@ A multi-agent pipeline that assesses HO-3 homeowners insurance applications. Fou
 
 ## Status
 
-The repository currently holds the project foundation (packaging, type checking, the test runner and continuous integration), the [state and memory design](docs/state-design.md), the application contracts, the policy engine, the model adapter and the intake agent. The other three agents and the pipeline arrive in later pull requests.
+The repository currently holds the project foundation (packaging, type checking, the test runner and continuous integration), the [state and memory design](docs/state-design.md), the application contracts, the policy engine, the model adapter, the document reader and the intake agent. The other three agents and the pipeline arrive in later pull requests.
 
 ## Policy engine
 
@@ -18,16 +18,31 @@ The policy engine scores an application and checks its eligibility with plain co
 
 ## Intake agent
 
-`intake_agent(raw_application, model=model)` turns an application as submitted, with every answer as free text plus optional notes, into the fixed contract shape.
+`intake_agent(raw_application, model=model)` turns an application as submitted into the fixed contract shape. A submission is every answer as free text, optional notes, and the text of an optional uploaded document.
 
 - The model reads the submission and proposes one value per question. It returns values only: choices from fixed lists, numbers, and the name and address.
 - Plain code then checks every value. A value is kept only when the applicant submitted something it could come from and the contract accepts it.
-- A value taken from the notes must come with the exact words it rests on, and code checks that those words appear in the notes.
-- A typed answer wins over the notes. If the model cites the notes for a question that has a typed answer, the value is emptied and both texts are reported for an underwriter to resolve.
+- A value taken from the notes or the document must come with the exact words it rests on, and code checks that those words appear there.
+- A typed answer wins over the notes and the document. If the model cites two sources for one question, the value is emptied and both texts are reported for an underwriter to resolve.
 - A value given together with "the applicant does not know" is emptied, because the two contradict each other.
 - Anything else is emptied and reported with a reason: `missing` (nothing was given), `declared_unknown` (the applicant said they do not know) or `invalid` (something was given but could not be used).
 - A year in the future, or a roof replaced before the home was built, is emptied and reported.
 - The submission reaches the model as data in a JSON document, separate from the instructions, and the agent has no tools and no say in the decision.
+
+An uploaded document has two more rules, both applied by code:
+
+- It must answer at least five questions that have no typed answer. A document that answers fewer is not treated as an application, and nothing in it is used.
+- If the model reports that the document contains instructions addressed to the system, nothing in it is used.
+
+Either way the result says that the document was ignored, and why.
+
+## Document reader
+
+`read_document(filename, data)` gets the text out of an uploaded `.txt` or `.pdf` file with plain code and no model call.
+
+- A file becomes text or is turned away with a reason. It is never cut short, because that would drop answers without anyone knowing.
+- Limits: 2 MB, 10 pages and 20,000 characters of text. The size is checked before the file is opened.
+- A PDF needs a text layer. A scanned document, a password-protected PDF and a damaged file are each turned away with their own reason.
 
 Code confirms that a value has a source and a valid shape. Whether the model read the source correctly is measured by evaluation, which arrives with the cost and latency work.
 
@@ -67,7 +82,7 @@ uv run pytest -m "not integration and not slow and not eval and not paid and not
 
 GitHub Actions runs the same commands on every pull request to `main`.
 
-One live check sends a single application to the real model through the adapter and the intake agent. It is never part of continuous integration, and each run is one paid request:
+The live checks send applications to the real model through the adapter and the intake agent: one typed submission, one uploaded document, and the same document with an instruction planted in it. They are never part of continuous integration, and each run makes three paid requests:
 
 ```bash
 uv run --env-file .env pytest -m "live and paid" -rP
@@ -86,7 +101,9 @@ The page opens in the browser at `http://localhost:8501` and has two tabs.
 | Tab | What it does | Model call |
 |---|---|---|
 | Form | Each answer is picked in its fixed shape and run through the policy engine. Empty a box or pick "unknown" to see how a missing answer is handled. | None |
-| Free text (intake agent) | Answers are typed the way an applicant would write them. The intake agent turns them into the fixed shape, shown side by side with what was typed, and the result is run through the policy engine. | One paid request per run |
+| Free text (intake agent) | Answers are typed the way an applicant would write them, or a `.txt` or `.pdf` document that holds them is uploaded. The intake agent turns them into the fixed shape, shown side by side with what was typed, and the result is run through the policy engine. | One paid request per run |
+
+Sample documents to upload are in `playground/samples/`: an application as text and as a PDF, the same application with an instruction planted in it, and a short letter that is not an application.
 
 The page holds no rules of its own and is a developer aid. Streamlit is installed only by the `ui` group, so the default install and continuous integration do not need it.
 
@@ -98,8 +115,10 @@ The page holds no rules of its own and is a developer aid. Streamlit is installe
 | `src/agentic_underwriting/contracts/` | Typed contracts exchanged between agents |
 | `src/agentic_underwriting/policy/` | Versioned policy rules, risk scoring and eligibility checks |
 | `src/agentic_underwriting/model/` | The model interface, the Anthropic adapter and the fake used in tests |
+| `src/agentic_underwriting/documents/` | The reader that gets text out of an uploaded file |
 | `src/agentic_underwriting/agents/` | The agents, each callable on its own |
 | `playground/app.py` | Page for trying an application by hand |
+| `playground/samples/` | Sample documents to upload in the playground |
 | `docs/state-design.md` | State and memory design |
 | `tests/unit/` | Fast tests that need no network or infrastructure |
 | `tests/live/` | Checks that call the real model; run by hand only |
