@@ -59,6 +59,17 @@ RULES = PolicyRules.model_validate(
             ],
             "highest": "very_high",
         },
+        "eligibility": {
+            "supported_states": ["CA", "CO", "FL", "IL", "LA", "NJ", "NY", "OK", "TX", "VA"],
+            "outcomes": {
+                "unsupported_state": "refer",
+                "not_owner_occupied": "deny",
+                "vacant": "deny",
+                "business_use": "refer",
+                "known_damage": "refer",
+                "missing_information": "refer",
+            },
+        },
         "structural_weights": {
             "roof": 35,
             "electrical": 15,

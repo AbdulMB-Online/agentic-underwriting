@@ -6,6 +6,20 @@ from pydantic import ValidationError
 from agentic_underwriting.policy.rules import HO3_V1_PATH, PolicyRules, load_rules
 
 
+def _valid_eligibility() -> dict[str, Any]:
+    return {
+        "supported_states": ["NJ", "NY"],
+        "outcomes": {
+            "unsupported_state": "refer",
+            "not_owner_occupied": "deny",
+            "vacant": "deny",
+            "business_use": "refer",
+            "known_damage": "refer",
+            "missing_information": "refer",
+        },
+    }
+
+
 def _valid_rules() -> dict[str, Any]:
     return {
         "version": "test_rules",
@@ -43,6 +57,7 @@ def _valid_rules() -> dict[str, Any]:
             ],
             "highest": "very_high",
         },
+        "eligibility": _valid_eligibility(),
         "structural_weights": {
             "roof": 35,
             "electrical": 15,
@@ -139,6 +154,15 @@ def test_policy_rules_unlisted_section_raises_validation_error():
             "risk_bands",
             {"bands": [{"below": 35, "band": "low"}], "highest": "extreme"},
         ),
+        ("eligibility", {**_valid_eligibility(), "supported_states": []}),
+        ("eligibility", {**_valid_eligibility(), "supported_states": ["nj"]}),
+        (
+            "eligibility",
+            {
+                **_valid_eligibility(),
+                "outcomes": {**_valid_eligibility()["outcomes"], "vacant": "approve"},
+            },
+        ),
     ],
     ids=[
         "blank_version",
@@ -155,6 +179,9 @@ def test_policy_rules_unlisted_section_raises_validation_error():
         "total_weights_not_adding_up_to_100",
         "risk_bands_out_of_order",
         "unlisted_risk_band",
+        "no_supported_states",
+        "malformed_state_code",
+        "unlisted_eligibility_outcome",
     ],
 )
 def test_policy_rules_malformed_section_raises_validation_error(section, value):
@@ -203,6 +230,17 @@ def _approved_ho3_v1_rules() -> dict[str, Any]:
                 {"below": 80, "band": "high"},
             ],
             "highest": "very_high",
+        },
+        "eligibility": {
+            "supported_states": ["CA", "CO", "FL", "IL", "LA", "NJ", "NY", "OK", "TX", "VA"],
+            "outcomes": {
+                "unsupported_state": "refer",
+                "not_owner_occupied": "deny",
+                "vacant": "deny",
+                "business_use": "refer",
+                "known_damage": "refer",
+                "missing_information": "refer",
+            },
         },
         "structural_weights": {
             "roof": 35,
