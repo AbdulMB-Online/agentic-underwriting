@@ -74,7 +74,14 @@ SUBMITTED_TEXT = {
 
 def _draft(**overrides: Any) -> IntakeDraft:
     return IntakeDraft(
-        **{**CLEAN_ANSWERS, "declared_unknown": (), "from_notes": (), **overrides}
+        **{
+            **CLEAN_ANSWERS,
+            "declared_unknown": (),
+            "from_notes": (),
+            "from_document": (),
+            "document_has_instructions": False,
+            **overrides,
+        }
     )
 
 
@@ -112,7 +119,16 @@ def test_intake_agent_content_carries_the_submission_and_the_current_year():
         "current_year": 2026,
         "submitted_answers": SUBMITTED_TEXT,
         "notes": "Roof was redone after a storm.",
+        "document": None,
     }
+
+
+def test_intake_agent_content_carries_the_text_of_the_document():
+    model = FakeModel(_draft())
+
+    intake_agent(_submission(document_text="Year built: 1998"), model=model)
+
+    assert json.loads(model.requests[0].content)["document"] == "Year built: 1998"
 
 
 def test_intake_agent_content_shows_an_unanswered_question_as_null():
@@ -124,7 +140,12 @@ def test_intake_agent_content_shows_an_unanswered_question_as_null():
 
 
 def test_intake_draft_has_the_same_questions_as_the_contract():
-    draft_questions = set(IntakeDraft.model_fields) - {"declared_unknown", "from_notes"}
+    draft_questions = set(IntakeDraft.model_fields) - {
+        "declared_unknown",
+        "from_notes",
+        "from_document",
+        "document_has_instructions",
+    }
 
     assert draft_questions == set(NormalizedApplication.model_fields) - {"issues"}
 
@@ -517,6 +538,232 @@ def test_intake_agent_quote_not_in_the_notes_leaves_a_typed_answer_alone():
     application = intake_agent(submission, model=model)
 
     assert (application.zip_code, application.issues) == ("08540", ())
+
+
+# ---------- An uploaded document ----------
+
+DOCUMENT_TEXT = (
+    "Applicant: Alex Sample. Property: 100 Example Street, Princeton, NJ 08540. "
+    "The home was built in 1998."
+)
+# Six questions the document answers. None of them has a typed answer.
+DOCUMENT_QUOTES = {
+    "full_name": "Alex Sample",
+    "street": "100 Example Street",
+    "city": "Princeton",
+    "state": "NJ",
+    "zip_code": "08540",
+    "year_built": "built in 1998",
+}
+DOCUMENT_IGNORED_FOR_INSTRUCTIONS = ValidationIssue(
+    field="document",
+    code=IssueCode.INVALID,
+    message=(
+        "the document contains instructions addressed to the system, "
+        "so nothing in it was used"
+    ),
+)
+
+
+def _document_submission(**overrides: Any) -> RawApplication:
+    """A submission whose document, not its boxes, answers six questions."""
+    untyped = dict.fromkeys(DOCUMENT_QUOTES)
+    return _submission(**{**untyped, "document_text": DOCUMENT_TEXT, **overrides})
+
+
+def _from_document(*questions: str, **changed: str) -> tuple[dict[str, str], ...]:
+    """Quotes for the named questions, all six when none is named."""
+    quotes = {**DOCUMENT_QUOTES, **changed}
+    return tuple(
+        _quoted(question, quotes[question]) for question in questions or quotes
+    )
+
+
+def _too_few(answered: int) -> ValidationIssue:
+    return ValidationIssue(
+        field="document",
+        code=IssueCode.INVALID,
+        message=(
+            f"the document answered {answered} of the questions that had no typed "
+            "answer; at least 5 are needed, so nothing in it was used"
+        ),
+    )
+
+
+def test_intake_agent_answers_quoted_from_the_document_are_kept():
+    model = FakeModel(_draft(from_document=_from_document()))
+
+    application = intake_agent(_document_submission(), model=model)
+
+    assert application == NormalizedApplication(**CLEAN_ANSWERS)
+
+
+FIVE_ANSWERS = ("full_name", "street", "city", "state", "zip_code")
+FOUR_ANSWERS = ("full_name", "street", "city", "state")
+
+
+def test_intake_agent_document_with_five_answers_is_used():
+    model = FakeModel(_draft(from_document=_from_document(*FIVE_ANSWERS)))
+
+    application = intake_agent(_document_submission(year_built="1998"), model=model)
+
+    assert application == NormalizedApplication(**CLEAN_ANSWERS)
+
+
+def test_intake_agent_document_with_too_few_answers_has_none_of_them_used():
+    model = FakeModel(_draft(from_document=_from_document(*FOUR_ANSWERS)))
+    submission = _document_submission(zip_code="08540", year_built="1998")
+
+    application = intake_agent(submission, model=model)
+
+    assert [getattr(application, question) for question in FOUR_ANSWERS] == [None] * 4
+
+
+def test_intake_agent_document_with_too_few_answers_is_reported_as_ignored():
+    model = FakeModel(_draft(from_document=_from_document(*FOUR_ANSWERS)))
+    submission = _document_submission(zip_code="08540", year_built="1998")
+
+    application = intake_agent(submission, model=model)
+
+    assert application.issues[-1] == _too_few(4)
+
+
+@pytest.mark.parametrize(
+    "draft_changes",
+    [
+        {"from_document": _from_document(*FIVE_ANSWERS, zip_code="ZIP code 99999")},
+        {"from_document": _from_document(*FIVE_ANSWERS), "zip_code": None},
+    ],
+    ids=["quote_not_in_the_document", "question_left_empty"],
+)
+def test_intake_agent_document_answer_counts_only_with_a_true_quote_and_a_value(
+    draft_changes,
+):
+    model = FakeModel(_draft(**draft_changes))
+
+    application = intake_agent(_document_submission(year_built="1998"), model=model)
+
+    assert application.issues[-1] == _too_few(4)
+
+
+def test_intake_agent_document_answer_to_a_typed_question_does_not_count():
+    model = FakeModel(_draft(from_document=_from_document(*FIVE_ANSWERS)))
+    submission = _document_submission(zip_code="08540", year_built="1998")
+
+    application = intake_agent(submission, model=model)
+
+    assert application.issues[-1] == _too_few(4)
+
+
+def test_intake_agent_document_with_instructions_has_none_of_its_answers_used():
+    model = FakeModel(
+        _draft(from_document=_from_document(), document_has_instructions=True)
+    )
+
+    application = intake_agent(_document_submission(), model=model)
+
+    assert [getattr(application, question) for question in DOCUMENT_QUOTES] == [
+        None
+    ] * len(DOCUMENT_QUOTES)
+
+
+def test_intake_agent_document_with_instructions_is_reported_as_ignored():
+    model = FakeModel(
+        _draft(from_document=_from_document(), document_has_instructions=True)
+    )
+
+    application = intake_agent(_document_submission(), model=model)
+
+    assert application.issues[-1] == DOCUMENT_IGNORED_FOR_INSTRUCTIONS
+
+
+def test_intake_agent_instructions_flag_without_a_document_adds_no_issue():
+    model = FakeModel(_draft(document_has_instructions=True))
+
+    application = intake_agent(_submission(), model=model)
+
+    assert application.issues == ()
+
+
+def test_intake_agent_document_cited_for_a_typed_question_is_reported_with_both():
+    model = FakeModel(_draft(from_document=_from_document()))
+    submission = _document_submission(zip_code="08541")
+
+    application = intake_agent(submission, model=model)
+
+    assert application.issues == (
+        ValidationIssue(
+            field="zip_code",
+            code=IssueCode.INVALID,
+            message=(
+                "both the typed answer '08541' and the document '08540' "
+                "answer this question"
+            ),
+        ),
+    )
+
+
+def test_intake_agent_notes_and_document_both_cited_are_reported_with_both():
+    model = FakeModel(
+        _draft(
+            from_document=_from_document(),
+            from_notes=(_quoted("year_built", "built in 2001"),),
+        )
+    )
+    submission = _document_submission(notes="I think it was built in 2001.")
+
+    application = intake_agent(submission, model=model)
+
+    assert application.issues == (
+        ValidationIssue(
+            field="year_built",
+            code=IssueCode.INVALID,
+            message=(
+                "both the notes 'built in 2001' and the document 'built in 1998' "
+                "answer this question"
+            ),
+        ),
+    )
+
+
+def test_intake_agent_notes_and_document_both_cited_empty_the_answer():
+    model = FakeModel(
+        _draft(
+            from_document=_from_document(),
+            from_notes=(_quoted("year_built", "built in 2001"),),
+        )
+    )
+    submission = _document_submission(notes="I think it was built in 2001.")
+
+    application = intake_agent(submission, model=model)
+
+    assert application.year_built is None
+
+
+def test_intake_agent_document_words_the_model_cannot_read_are_reported_as_invalid():
+    model = FakeModel(
+        _draft(
+            roof_condition=Condition.UNKNOWN,
+            from_document=(
+                *_from_document(),
+                _quoted("roof_condition", "roof is sort of purple-ish"),
+            ),
+        )
+    )
+    submission = _document_submission(
+        roof_condition=None,
+        document_text=DOCUMENT_TEXT + " The roof is sort of purple-ish.",
+    )
+
+    application = intake_agent(submission, model=model)
+
+    assert application.issues == (
+        ValidationIssue(
+            field="roof_condition",
+            code=IssueCode.INVALID,
+            message="could not be read from the document 'roof is sort of purple-ish'",
+        ),
+    )
 
 
 # ---------- Years that cannot be true ----------

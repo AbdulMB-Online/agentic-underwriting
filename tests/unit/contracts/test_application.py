@@ -68,6 +68,12 @@ def test_raw_application_free_text_is_preserved():
     assert raw.state == "new jersey"
 
 
+def test_raw_application_keeps_the_text_of_an_uploaded_document():
+    raw = RawApplication(document_text="Year built: 1998")
+
+    assert raw.document_text == "Year built: 1998"
+
+
 def test_raw_application_unlisted_field_raises_validation_error():
     with pytest.raises(ValidationError):
         RawApplication(**{"favourite_colour": "blue"})
@@ -136,7 +142,10 @@ def test_normalized_application_is_immutable():
 def test_normalized_application_has_the_same_questions_as_raw_application():
     normalized_questions = set(NormalizedApplication.model_fields) - {"issues"}
 
-    assert normalized_questions == set(RawApplication.model_fields) - {"notes"}
+    assert normalized_questions == set(RawApplication.model_fields) - {
+        "notes",
+        "document_text",
+    }
 
 
 def test_normalized_application_survives_json_round_trip():
