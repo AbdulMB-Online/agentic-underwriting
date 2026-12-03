@@ -1,16 +1,6 @@
-from typing import Any
-
 import pytest
 
-from agentic_underwriting.contracts.application import (
-    Condition,
-    ConstructionType,
-    HeatingSystem,
-    NormalizedApplication,
-    OccupancyType,
-    RoofMaterial,
-    TriState,
-)
+from agentic_underwriting.contracts.application import Condition, TriState
 from agentic_underwriting.policy.rules import RiskBand, PolicyRules
 from agentic_underwriting.policy.scoring import (
     RiskScore,
@@ -94,35 +84,6 @@ def _structural_parts(**overrides: int | None) -> dict[str, int | None]:
 def _safety_parts(**overrides: int | None) -> dict[str, int | None]:
     parts: dict[str, int | None] = {"smoke_detectors": 0, "swimming_pool": 0}
     return {**parts, **overrides}
-
-
-def _application(**overrides: Any) -> NormalizedApplication:
-    # Every answer scores 0 in ASSESSMENT_YEAR, so a test changes only what it checks.
-    fields: dict[str, Any] = {
-        "full_name": "Alex Sample",
-        "street": "100 Example Street",
-        "city": "Princeton",
-        "state": "NJ",
-        "zip_code": "08540",
-        "occupancy_type": OccupancyType.OWNER_OCCUPIED_PRIMARY,
-        "business_use": TriState.NO,
-        "vacant": TriState.NO,
-        "roof_replacement_year": 2020,
-        "roof_condition": Condition.GOOD,
-        "electrical_condition": Condition.GOOD,
-        "plumbing_condition": Condition.GOOD,
-        "known_damage": TriState.NO,
-        "requested_dwelling_coverage": 350_000,
-        "prior_claims_count_5yr": 0,
-        "year_built": 2015,
-        "living_area_sqft": 1800,
-        "construction_type": ConstructionType.FRAME,
-        "roof_material": RoofMaterial.ASPHALT_SHINGLE,
-        "heating_system": HeatingSystem.CENTRAL_FURNACE,
-        "smoke_detectors": TriState.YES,
-        "swimming_pool": TriState.NO,
-    }
-    return NormalizedApplication(**{**fields, **overrides})
 
 
 def _total_parts(**overrides: float | None) -> dict[str, float | None]:
@@ -498,8 +459,8 @@ def test_risk_band_total_falls_in_its_band(total, expected):
     assert band is expected
 
 
-def test_score_risk_lowest_risk_application_totals_zero():
-    application = _application()
+def test_score_risk_lowest_risk_application_totals_zero(make_application):
+    application = make_application()
 
     result = score_risk(
         application,
@@ -511,8 +472,8 @@ def test_score_risk_lowest_risk_application_totals_zero():
     assert result.total == 0
 
 
-def test_score_risk_mixed_application_reports_every_score():
-    application = _application(
+def test_score_risk_mixed_application_reports_every_score(make_application):
+    application = make_application(
         roof_replacement_year=2000,
         electrical_condition=Condition.FAIR,
         year_built=1990,
@@ -565,9 +526,9 @@ def test_score_risk_mixed_application_reports_every_score():
     ],
 )
 def test_score_risk_single_risky_answer_adds_its_share_to_the_total(
-    field, value, expected_total
+    make_application, field, value, expected_total
 ):
-    application = _application(**{field: value})
+    application = make_application(**{field: value})
 
     result = score_risk(
         application,
@@ -579,8 +540,8 @@ def test_score_risk_single_risky_answer_adds_its_share_to_the_total(
     assert result.total == expected_total
 
 
-def test_score_risk_environmental_score_adds_its_share_to_the_total():
-    application = _application()
+def test_score_risk_environmental_score_adds_its_share_to_the_total(make_application):
+    application = make_application()
 
     result = score_risk(
         application,
@@ -617,8 +578,10 @@ def test_score_risk_environmental_score_adds_its_share_to_the_total():
         "unknown_pool",
     ],
 )
-def test_score_risk_missing_fact_names_the_unscored_part(field, value, part):
-    application = _application(**{field: value})
+def test_score_risk_missing_fact_names_the_unscored_part(
+    make_application, field, value, part
+):
+    application = make_application(**{field: value})
 
     result = score_risk(
         application,
@@ -630,8 +593,10 @@ def test_score_risk_missing_fact_names_the_unscored_part(field, value, part):
     assert result.unscored == (part,)
 
 
-def test_score_risk_several_missing_facts_names_every_unscored_part():
-    application = _application(roof_replacement_year=None, prior_claims_count_5yr=None)
+def test_score_risk_several_missing_facts_names_every_unscored_part(make_application):
+    application = make_application(
+        roof_replacement_year=None, prior_claims_count_5yr=None
+    )
 
     result = score_risk(
         application,
@@ -643,8 +608,8 @@ def test_score_risk_several_missing_facts_names_every_unscored_part():
     assert result.unscored == ("roof", "claims")
 
 
-def test_score_risk_missing_fact_gives_no_total():
-    application = _application(roof_replacement_year=None)
+def test_score_risk_missing_fact_gives_no_total(make_application):
+    application = make_application(roof_replacement_year=None)
 
     result = score_risk(
         application,
@@ -656,8 +621,8 @@ def test_score_risk_missing_fact_gives_no_total():
     assert result.total is None
 
 
-def test_score_risk_missing_fact_gives_no_band():
-    application = _application(roof_replacement_year=None)
+def test_score_risk_missing_fact_gives_no_band(make_application):
+    application = make_application(roof_replacement_year=None)
 
     result = score_risk(
         application,
@@ -669,8 +634,10 @@ def test_score_risk_missing_fact_gives_no_band():
     assert result.band is None
 
 
-def test_score_risk_missing_fact_still_reports_the_scored_categories():
-    application = _application(roof_replacement_year=None, prior_claims_count_5yr=1)
+def test_score_risk_missing_fact_still_reports_the_scored_categories(make_application):
+    application = make_application(
+        roof_replacement_year=None, prior_claims_count_5yr=1
+    )
 
     result = score_risk(
         application,
@@ -686,9 +653,9 @@ def test_score_risk_missing_fact_still_reports_the_scored_categories():
     "environmental_score", [None, -1, 101], ids=["missing", "below_0", "above_100"]
 )
 def test_score_risk_unusable_environmental_score_is_named_as_unscored(
-    environmental_score,
+    make_application, environmental_score
 ):
-    application = _application()
+    application = make_application()
 
     result = score_risk(
         application,
