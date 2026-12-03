@@ -8,8 +8,9 @@ declared things, so the effect of every adjustment can be seen.
 
 from collections.abc import Callable
 from enum import StrEnum
+from typing import Self
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from agentic_underwriting.contracts.application import NormalizedApplication
 from agentic_underwriting.contracts.enrichment import EnrichmentResult
@@ -68,6 +69,15 @@ class PolicyAssessment(BaseModel):
     eligibility: EligibilityResult
     completeness: CompletenessResult
     adjustments: tuple[Adjustment, ...]
+
+    @model_validator(mode="after")
+    def _a_changed_score_is_explained(self) -> Self:
+        if self.score != self.score_as_declared and not self.adjustments:
+            raise ValueError(
+                "the score differs from the score as declared, "
+                "and no adjustment explains why"
+            )
+        return self
 
 
 def assess(
