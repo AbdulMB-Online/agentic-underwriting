@@ -67,12 +67,14 @@ risk_bands:
 
 # Eligibility. A home that meets one of these conditions is never approved
 # automatically: deny declines it, refer sends it to an underwriter.
+# These conditions rest on the applicant's own answers, so each one refers.
+# A denial needs verified evidence.
 eligibility:
   supported_states: [CA, CO, FL, IL, LA, NJ, NY, OK, TX, VA]
   outcomes:
     unsupported_state: refer
-    not_owner_occupied: deny
-    vacant: deny
+    not_owner_occupied: refer
+    vacant: refer
     business_use: refer
     known_damage: refer
     missing_information: refer
