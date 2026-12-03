@@ -64,3 +64,15 @@ risk_bands:
     - {below: 60, band: moderate}
     - {below: 80, band: high}
   highest: very_high
+
+# Eligibility. A home that meets one of these conditions is never approved
+# automatically: deny declines it, refer sends it to an underwriter.
+eligibility:
+  supported_states: [CA, CO, FL, IL, LA, NJ, NY, OK, TX, VA]
+  outcomes:
+    unsupported_state: refer
+    not_owner_occupied: deny
+    vacant: deny
+    business_use: refer
+    known_damage: refer
+    missing_information: refer

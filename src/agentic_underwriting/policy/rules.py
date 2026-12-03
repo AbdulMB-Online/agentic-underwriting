@@ -7,7 +7,7 @@ from typing import Annotated, Self
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from agentic_underwriting.contracts.application import Condition, Text
+from agentic_underwriting.contracts.application import Condition, StateCode, Text
 
 HO3_V1_PATH = Path(__file__).with_name("ho3_v1.yaml")
 
@@ -21,6 +21,11 @@ class RiskBand(StrEnum):
     MODERATE = "moderate"
     HIGH = "high"
     VERY_HIGH = "very_high"
+
+
+class EligibilityOutcome(StrEnum):
+    DENY = "deny"
+    REFER = "refer"
 
 
 class _RulesModel(BaseModel):
@@ -96,6 +101,22 @@ class RiskBands(_RulesModel):
         return self
 
 
+class EligibilityOutcomes(_RulesModel):
+    """What happens to an application that meets each condition."""
+
+    unsupported_state: EligibilityOutcome
+    not_owner_occupied: EligibilityOutcome
+    vacant: EligibilityOutcome
+    business_use: EligibilityOutcome
+    known_damage: EligibilityOutcome
+    missing_information: EligibilityOutcome
+
+
+class EligibilityRules(_RulesModel):
+    supported_states: Annotated[tuple[StateCode, ...], Field(min_length=1)]
+    outcomes: EligibilityOutcomes
+
+
 class PolicyRules(_RulesModel):
     """One version of the policy rules."""
 
@@ -111,6 +132,7 @@ class PolicyRules(_RulesModel):
     safety_weights: SafetyWeights
     total_weights: TotalWeights
     risk_bands: RiskBands
+    eligibility: EligibilityRules
 
     @field_validator("condition_scores")
     @classmethod
