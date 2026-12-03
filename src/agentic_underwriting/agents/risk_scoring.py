@@ -21,7 +21,11 @@ from agentic_underwriting.contracts.risk import (
     RiskScoringInput,
 )
 from agentic_underwriting.model.interface import Model, ModelInvalidOutputError
-from agentic_underwriting.policy.assessment import PolicyAssessment, assess
+from agentic_underwriting.policy.assessment import (
+    AdjustmentReason,
+    PolicyAssessment,
+    assess,
+)
 from agentic_underwriting.policy.rules import PolicyRules
 from agentic_underwriting.policy.scoring import RiskScore
 
@@ -124,9 +128,15 @@ def _content(
     only, because its values can be a city or a street.
     """
     enrichment = risk_scoring_input.enrichment
-    # The application with every adjustment applied: the values that were scored.
+    # The application with each replaced answer applied: the values that were
+    # scored. A part scored at an assumed value is left out: that is a score,
+    # not an answer, and a part can share its name with an answer.
     scored = risk_scoring_input.application.model_copy(
-        update={change.question: change.scored for change in computed.adjustments}
+        update={
+            change.question: change.scored
+            for change in computed.adjustments
+            if change.reason is not AdjustmentReason.ASSUMED_FOR_MISSING
+        }
     )
 
     def age(year: int | None) -> int | None:
