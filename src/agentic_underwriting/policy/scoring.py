@@ -1,5 +1,7 @@
 """Risk scoring. Same facts and same rules in, same score out."""
 
+from enum import StrEnum
+
 from pydantic import BaseModel, ConfigDict
 
 from agentic_underwriting.contracts.application import (
@@ -10,11 +12,16 @@ from agentic_underwriting.contracts.application import (
 from agentic_underwriting.policy.rules import AgeBands, RiskBand, PolicyRules
 
 
+class ScoringAssumption(StrEnum):
+    ROOF_YEAR_FROM_YEAR_BUILT = "roof_year_from_year_built"
+
+
 class RiskScore(BaseModel):
     """The scores for one application under one version of the rules.
 
     A score that could not be worked out is None, and unscored names the
-    parts behind it. The total and band need every part.
+    parts behind it. The total and band need every part. assumptions names
+    every rule that stood in for an answer the applicant did not give.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -27,6 +34,7 @@ class RiskScore(BaseModel):
     claims: float | None
     safety: float | None
     unscored: tuple[str, ...]
+    assumptions: tuple[ScoringAssumption, ...]
 
 
 def condition_score(condition: Condition, rules: PolicyRules) -> int | None:
@@ -176,8 +184,19 @@ def score_risk(
     assessment_year: int,
     rules: PolicyRules,
 ) -> RiskScore:
+    assumptions: list[ScoringAssumption] = []
+    roof_year = application.roof_replacement_year
+    year_built = application.year_built
+    if (
+        roof_year is None
+        and year_built is not None
+        and rules.missing_roof_year_uses_year_built
+    ):
+        roof_year = year_built
+        assumptions.append(ScoringAssumption.ROOF_YEAR_FROM_YEAR_BUILT)
+
     roof = roof_score(
-        roof_replacement_year=application.roof_replacement_year,
+        roof_replacement_year=roof_year,
         roof_condition=application.roof_condition,
         assessment_year=assessment_year,
         rules=rules,
@@ -237,4 +256,5 @@ def score_risk(
         claims=claims,
         safety=safety,
         unscored=tuple(name for name, score in parts.items() if score is None),
+        assumptions=tuple(assumptions),
     )

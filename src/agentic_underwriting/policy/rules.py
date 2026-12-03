@@ -135,6 +135,7 @@ class PolicyRules(_RulesModel):
     building_age: AgeBands
     known_damage_score: Score
     prior_claims_scores: Annotated[tuple[Score, ...], Field(min_length=1)]
+    missing_roof_year_uses_year_built: Annotated[bool, Field(strict=True)]
     structural_weights: StructuralWeights
     no_smoke_detectors_score: Score
     swimming_pool_score: Score

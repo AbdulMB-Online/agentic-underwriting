@@ -17,6 +17,11 @@ roof_age:
     - {up_to_years: 30, score: 70}
   older_score: 100
 
+# The form asks: "Year the roof was last replaced. If it was never replaced,
+# or you do not know, leave this blank and the year the home was built is used."
+# A roof cannot be older than the home, so this is the oldest it can be.
+missing_roof_year_uses_year_built: true
+
 building_age:
   bands:
     - {up_to_years: 19, score: 0}
