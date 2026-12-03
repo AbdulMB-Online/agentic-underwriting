@@ -45,7 +45,14 @@ class ModelInvalidOutputError(ModelError):
 
 
 class ModelUnavailableError(ModelError):
-    """The model service could not be reached or failed."""
+    """The model service could not be reached or failed. Trying again may work."""
+
+
+class ModelRequestRejectedError(ModelError):
+    """The service turned the request down, for example a wrong key or model name.
+
+    This is a setup fault. Trying again will not help.
+    """
 
 
 class Model(Protocol):
