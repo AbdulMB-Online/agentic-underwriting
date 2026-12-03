@@ -1,6 +1,7 @@
 from typing import Any
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from agentic_underwriting.policy.rules import HO3_V1_PATH, PolicyRules, load_rules
@@ -263,4 +264,21 @@ def test_load_rules_empty_file_raises_validation_error(tmp_path):
     rule_file.write_text("", encoding="utf-8")
 
     with pytest.raises(ValidationError):
+        load_rules(rule_file)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "version: ho3_v1\nversion: ho3_v2\n",
+        "condition_scores:\n  fair: 50\n  fair: 5\n",
+        "roof_age:\n  bands:\n    - {up_to_years: 10, up_to_years: 20, score: 0}\n",
+    ],
+    ids=["top_level_key", "nested_key", "key_inside_a_band"],
+)
+def test_load_rules_repeated_key_raises_yaml_error(tmp_path, text):
+    rule_file = tmp_path / "repeated.yaml"
+    rule_file.write_text(text, encoding="utf-8")
+
+    with pytest.raises(yaml.YAMLError):
         load_rules(rule_file)
