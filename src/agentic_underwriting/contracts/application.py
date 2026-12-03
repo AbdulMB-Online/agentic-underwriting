@@ -20,8 +20,40 @@ ZipCode = Annotated[str, StringConstraints(pattern=r"^\d{5}(-\d{4})?$")]
 Year = Annotated[int, Field(ge=1600, le=2100)]
 
 
-def _current_year() -> int:
+def current_year() -> int:
+    """The year treated as the present when a year answer is checked."""
     return date.today().year
+
+
+def impossible_years(
+    *, year_built: int | None, roof_replacement_year: int | None
+) -> dict[str, str]:
+    """Year answers that cannot be true, keyed by question, each with the reason.
+
+    A year after the current year is impossible. A roof replaced before the
+    home was built makes both answers impossible, because either may be wrong.
+    """
+    this_year = current_year()
+    problems: dict[str, str] = {}
+    if year_built is not None and year_built > this_year:
+        problems["year_built"] = f"year built {year_built} cannot be in the future"
+    if roof_replacement_year is not None and roof_replacement_year > this_year:
+        problems["roof_replacement_year"] = (
+            f"roof replacement year {roof_replacement_year} cannot be in the future"
+        )
+    if (
+        not problems
+        and year_built is not None
+        and roof_replacement_year is not None
+        and roof_replacement_year < year_built
+    ):
+        conflict = (
+            f"roof replacement year {roof_replacement_year} "
+            f"is before year built {year_built}"
+        )
+        problems["roof_replacement_year"] = conflict
+        problems["year_built"] = conflict
+    return problems
 
 
 class TriState(StrEnum):
@@ -171,27 +203,11 @@ class NormalizedApplication(BaseModel):
     issues: tuple[ValidationIssue, ...] = ()
 
     @model_validator(mode="after")
-    def _years_are_not_in_the_future(self) -> Self:
-        this_year = _current_year()
-        years = {
-            "year built": self.year_built,
-            "roof replacement year": self.roof_replacement_year,
-        }
-        in_the_future = [
-            f"{name} {year}"
-            for name, year in years.items()
-            if year is not None and year > this_year
-        ]
-        if in_the_future:
-            raise ValueError(f"{' and '.join(in_the_future)} cannot be in the future")
-        return self
-
-    @model_validator(mode="after")
-    def _roof_is_not_older_than_the_home(self) -> Self:
-        roof_year = self.roof_replacement_year
-        year_built = self.year_built
-        if roof_year is not None and year_built is not None and roof_year < year_built:
-            raise ValueError(
-                f"roof replacement year {roof_year} is before year built {year_built}"
-            )
+    def _years_are_possible(self) -> Self:
+        problems = impossible_years(
+            year_built=self.year_built,
+            roof_replacement_year=self.roof_replacement_year,
+        )
+        if problems:
+            raise ValueError("; ".join(dict.fromkeys(problems.values())))
         return self
