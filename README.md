@@ -228,7 +228,7 @@ If `MOCK_SERVICES_URL` is set, start the mock server first, in a second terminal
 | Form | Each answer is picked in its fixed shape and run through the policy engine. Empty a box or pick "unknown" to see how a missing answer is handled. | None |
 | Free text (four agents) | Answers are typed the way an applicant would write them, or a `.txt` or `.pdf` document that holds them is uploaded. The intake agent turns them into the fixed shape, shown side by side with what was typed. The enrichment agent gathers evidence from the mocked sources. The risk scoring agent scores the case with that evidence, lists every value it scored in place of what was entered, and explains each part of the score. The recommendation agent gives the advisory decision, with the rules' decision and the model's shown side by side. | A few paid requests per run |
 
-Sample documents to upload are in `playground/samples/`: an application as text and as a PDF, the same application with an instruction planted in it, and a short letter that is not an application.
+Sample documents to upload are in `playground/samples/`, with a short guide to what each one produces: one that is approved, one that is declined, and three that are referred (an application with reported damage, as text and as a PDF, the same application with an instruction planted in it, and a short letter that is not an application).
 
 The page holds no rules of its own and is a developer aid. Streamlit is installed only by the `ui` group, so the default install and continuous integration do not need it.
 
