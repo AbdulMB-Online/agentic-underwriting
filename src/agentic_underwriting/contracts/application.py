@@ -116,7 +116,11 @@ class IssueCode(StrEnum):
 
 
 class RawApplication(BaseModel):
-    """An application exactly as submitted. Every answer is optional free text."""
+    """An application exactly as submitted. Every answer is optional free text.
+
+    `notes` is free text the applicant added. `document_text` is the text
+    taken from a file the applicant uploaded.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -150,6 +154,7 @@ class RawApplication(BaseModel):
     swimming_pool: str | None = None
 
     notes: str | None = None
+    document_text: str | None = None
 
 
 class ValidationIssue(BaseModel):
