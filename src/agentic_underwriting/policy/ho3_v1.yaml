@@ -1,0 +1,36 @@
+# HO-3 scoring rules, version 1.
+# Every score runs from 0 (no added risk) to 100 (highest risk).
+
+version: ho3_v1
+
+# Roof, electrical and plumbing condition.
+condition_scores:
+  good: 0
+  fair: 50
+  poor: 100
+
+# Each band covers ages up to and including up_to_years.
+roof_age:
+  bands:
+    - {up_to_years: 10, score: 0}
+    - {up_to_years: 20, score: 40}
+    - {up_to_years: 30, score: 70}
+  older_score: 100
+
+building_age:
+  bands:
+    - {up_to_years: 19, score: 0}
+    - {up_to_years: 49, score: 30}
+    - {up_to_years: 79, score: 60}
+  older_score: 100
+
+# Score when the applicant reports known damage. No damage scores 0.
+known_damage_score: 100
+
+# Percent weights. They must add up to 100.
+structural_weights:
+  roof: 35
+  electrical: 15
+  plumbing: 15
+  building_age: 15
+  known_damage: 20
