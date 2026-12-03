@@ -6,35 +6,25 @@ from agentic_underwriting.policy.eligibility import (
     EligibilityRule,
     check_eligibility,
 )
-from agentic_underwriting.policy.rules import EligibilityOutcome, EligibilityRules
+from agentic_underwriting.policy.rules import EligibilityOutcome
 
 
-def _rules(**outcome_overrides: str) -> EligibilityRules:
-    outcomes = {
-        "unsupported_state": "refer",
-        "not_owner_occupied": "deny",
-        "vacant": "deny",
-        "business_use": "refer",
-        "known_damage": "refer",
-        "missing_information": "refer",
-    }
-    return EligibilityRules.model_validate(
-        {
-            "supported_states": ["NJ", "NY"],
-            "outcomes": {**outcomes, **outcome_overrides},
-        }
-    )
-
-
-RULES = _rules()
-
-
-def test_check_eligibility_eligible_application_has_no_findings(make_application):
+def test_check_eligibility_eligible_application_has_no_findings(
+    rules, make_application
+):
     application = make_application()
 
-    findings = check_eligibility(application, RULES)
+    result = check_eligibility(application, rules)
 
-    assert findings == ()
+    assert result.findings == ()
+
+
+def test_check_eligibility_result_records_the_rules_version(rules, make_application):
+    application = make_application()
+
+    result = check_eligibility(application, rules)
+
+    assert result.rules_version == "test_rules"
 
 
 @pytest.mark.parametrize(
@@ -82,13 +72,15 @@ def test_check_eligibility_eligible_application_has_no_findings(make_application
     ],
 )
 def test_check_eligibility_condition_met_reports_its_finding(
-    make_application, field, value, rule, outcome
+    rules, make_application, field, value, rule, outcome
 ):
     application = make_application(**{field: value})
 
-    findings = check_eligibility(application, RULES)
+    result = check_eligibility(application, rules)
 
-    assert findings == (EligibilityFinding(rule=rule, outcome=outcome, field=field),)
+    assert result.findings == (
+        EligibilityFinding(rule=rule, outcome=outcome, field=field),
+    )
 
 
 @pytest.mark.parametrize(
@@ -109,13 +101,13 @@ def test_check_eligibility_condition_met_reports_its_finding(
     ],
 )
 def test_check_eligibility_missing_answer_reports_missing_information(
-    make_application, field, value
+    rules, make_application, field, value
 ):
     application = make_application(**{field: value})
 
-    findings = check_eligibility(application, RULES)
+    result = check_eligibility(application, rules)
 
-    assert findings == (
+    assert result.findings == (
         EligibilityFinding(
             rule=EligibilityRule.MISSING_INFORMATION,
             outcome=EligibilityOutcome.REFER,
@@ -124,21 +116,35 @@ def test_check_eligibility_missing_answer_reports_missing_information(
     )
 
 
-def test_check_eligibility_several_conditions_reports_every_finding(make_application):
+def test_check_eligibility_several_conditions_reports_every_finding(
+    rules, make_application
+):
     application = make_application(vacant=TriState.YES, business_use=TriState.YES)
 
-    findings = check_eligibility(application, RULES)
+    result = check_eligibility(application, rules)
 
-    assert [finding.rule for finding in findings] == [
+    assert [finding.rule for finding in result.findings] == [
         EligibilityRule.VACANT,
         EligibilityRule.BUSINESS_USE,
     ]
 
 
-def test_check_eligibility_outcome_comes_from_the_rules(make_application):
-    rules = _rules(vacant="refer")
+def test_check_eligibility_outcome_comes_from_the_rules(make_rules, make_application):
+    referring_rules = make_rules(
+        eligibility={
+            "supported_states": ["NJ", "NY"],
+            "outcomes": {
+                "unsupported_state": "refer",
+                "not_owner_occupied": "refer",
+                "vacant": "refer",
+                "business_use": "refer",
+                "known_damage": "refer",
+                "missing_information": "refer",
+            },
+        }
+    )
     application = make_application(vacant=TriState.YES)
 
-    findings = check_eligibility(application, rules)
+    result = check_eligibility(application, referring_rules)
 
-    assert findings[0].outcome is EligibilityOutcome.REFER
+    assert result.findings[0].outcome is EligibilityOutcome.REFER
