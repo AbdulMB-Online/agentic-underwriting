@@ -30,7 +30,13 @@ class RiskScore(BaseModel):
 
 
 def condition_score(condition: Condition, rules: PolicyRules) -> int | None:
-    return rules.condition_scores.get(condition)
+    scores = rules.condition_scores
+    known_conditions = {
+        Condition.GOOD: scores.good,
+        Condition.FAIR: scores.fair,
+        Condition.POOR: scores.poor,
+    }
+    return known_conditions.get(condition)
 
 
 def _age_band_score(age_years: int, age_bands: AgeBands) -> int | None:

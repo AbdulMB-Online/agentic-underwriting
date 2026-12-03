@@ -6,9 +6,9 @@ from pathlib import Path
 from typing import Annotated, Any, Self
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from agentic_underwriting.contracts.application import Condition, StateCode, Text
+from agentic_underwriting.contracts.application import StateCode, Text
 
 HO3_V1_PATH = Path(__file__).with_name("ho3_v1.yaml")
 
@@ -31,6 +31,14 @@ class EligibilityOutcome(StrEnum):
 
 class _RulesModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class ConditionScores(_RulesModel):
+    """Scores for a known condition. An unknown condition has no score."""
+
+    good: Score
+    fair: Score
+    poor: Score
 
 
 class AgeBand(_RulesModel):
@@ -122,7 +130,7 @@ class PolicyRules(_RulesModel):
     """One version of the policy rules."""
 
     version: Text
-    condition_scores: dict[Condition, Score]
+    condition_scores: ConditionScores
     roof_age: AgeBands
     building_age: AgeBands
     known_damage_score: Score
@@ -134,15 +142,6 @@ class PolicyRules(_RulesModel):
     total_weights: TotalWeights
     risk_bands: RiskBands
     eligibility: EligibilityRules
-
-    @field_validator("condition_scores")
-    @classmethod
-    def _good_fair_and_poor_have_scores(
-        cls, scores: dict[Condition, int]
-    ) -> dict[Condition, int]:
-        if set(scores) != {Condition.GOOD, Condition.FAIR, Condition.POOR}:
-            raise ValueError("condition_scores must list good, fair and poor only")
-        return scores
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
