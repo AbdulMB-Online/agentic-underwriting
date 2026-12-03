@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -12,6 +13,17 @@ from agentic_underwriting.contracts.application import (
     OccupancyType,
     RoofMaterial,
     TriState,
+)
+from agentic_underwriting.contracts.enrichment import (
+    AddressEvidence,
+    ClaimsEvidence,
+    EnrichmentResult,
+    EvidenceGap,
+    GapReason,
+    HazardEvidence,
+    Lookup,
+    PropertyEvidence,
+    PropertyType,
 )
 
 
@@ -54,5 +66,58 @@ def make_application() -> Callable[..., NormalizedApplication]:
             "swimming_pool": TriState.NO,
         }
         return NormalizedApplication(**{**fields, **overrides})
+
+    return _make
+
+
+@pytest.fixture
+def make_enrichment() -> Callable[..., EnrichmentResult]:
+    """Build evidence from every lookup, agreeing with `make_application`.
+
+    A test passes only the evidence it changes. Pass None for a lookup to
+    leave it out; its gap is added.
+    """
+    found_at = datetime(2026, 12, 3, 14, 0, tzinfo=UTC)
+
+    def _make(case_id: str = "case-001", **evidence: Any) -> EnrichmentResult:
+        found: dict[str, Any] = {
+            "address": AddressEvidence(
+                source="mock_address_lookup",
+                retrieved_at=found_at,
+                city="Princeton",
+                county="Mercer County",
+                state="NJ",
+                zip_code="08540",
+                region_id="NJ-MERCER",
+            ),
+            "property_record": PropertyEvidence(
+                source="mock_property_records",
+                retrieved_at=found_at,
+                property_type=PropertyType.SINGLE_FAMILY,
+                year_built=2015,
+                living_area_sqft=1800,
+                construction_type=ConstructionType.FRAME,
+            ),
+            "hazard": HazardEvidence(
+                source="mock_hazard_data", retrieved_at=found_at, environmental_score=20
+            ),
+            "claims": ClaimsEvidence(
+                source="mock_claims_history",
+                retrieved_at=found_at,
+                prior_claims_count_5yr=0,
+            ),
+            **evidence,
+        }
+        gaps = tuple(
+            EvidenceGap(lookup=lookup, reason=GapReason.NOT_FOUND, message="no record")
+            for lookup in Lookup
+            if found[lookup.value] is None
+        )
+        return EnrichmentResult(
+            case_id=case_id,
+            discrepancies=found.pop("discrepancies", ()),
+            gaps=gaps,
+            **found,
+        )
 
     return _make

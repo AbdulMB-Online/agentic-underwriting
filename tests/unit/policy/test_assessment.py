@@ -19,9 +19,12 @@ from agentic_underwriting.contracts.enrichment import (
     PropertyEvidence,
     PropertyType,
 )
+from pydantic import ValidationError
+
 from agentic_underwriting.policy.assessment import (
     Adjustment,
     AdjustmentReason,
+    PolicyAssessment,
     assess,
 )
 from agentic_underwriting.policy.eligibility import EligibilityRule
@@ -201,6 +204,13 @@ def test_assess_record_without_a_higher_risk_leaves_the_declared_answer(
     assessment = assessed(enrichment, **declared)
 
     assert assessment.adjustments == ()
+
+
+def test_policy_assessment_changed_score_without_an_adjustment_raises(assessed):
+    changed = assessed(_enrichment(property_record=_property(year_built=1962)))
+
+    with pytest.raises(ValidationError, match="no adjustment explains"):
+        PolicyAssessment.model_validate({**changed.model_dump(), "adjustments": ()})
 
 
 # ---------- An answer the applicant left empty ----------
