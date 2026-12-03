@@ -713,3 +713,56 @@ def test_score_risk_missing_roof_year_without_the_rule_leaves_the_roof_unscored(
     )
 
     assert result.unscored == ("roof",)
+
+
+# ---------- score_risk: a provisional score when a part is missing ----------
+
+
+def test_score_risk_missing_part_is_scored_at_the_rule_value_as_provisional(
+    make_provisional_rules, make_application
+):
+    rules = make_provisional_rules()
+    application = make_application(roof_condition=Condition.UNKNOWN)
+
+    score = score_risk(
+        application, environmental_score=0, assessment_year=2026, rules=rules
+    )
+
+    # The roof is 35% of structural, and structural is 40% of the total.
+    assert (score.total, score.provisional, score.unscored) == (7.0, True, ("roof",))
+
+
+def test_score_risk_missing_environmental_score_is_assumed_too(
+    make_provisional_rules, make_application
+):
+    rules = make_provisional_rules()
+
+    score = score_risk(
+        make_application(), environmental_score=None, assessment_year=2026, rules=rules
+    )
+
+    assert (score.total, score.provisional) == (15.0, True)
+
+
+def test_score_risk_with_nothing_missing_is_not_provisional(
+    make_provisional_rules, make_application
+):
+    rules = make_provisional_rules()
+
+    score = score_risk(
+        make_application(), environmental_score=0, assessment_year=2026, rules=rules
+    )
+
+    assert (score.total, score.provisional) == (0.0, False)
+
+
+def test_score_risk_missing_part_under_rules_without_the_value_is_not_assumed(
+    rules, make_application
+):
+    application = make_application(roof_condition=Condition.UNKNOWN)
+
+    score = score_risk(
+        application, environmental_score=0, assessment_year=2026, rules=rules
+    )
+
+    assert (score.total, score.provisional) == (None, False)

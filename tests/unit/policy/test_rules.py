@@ -4,7 +4,12 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from agentic_underwriting.policy.rules import HO3_V1_PATH, PolicyRules, load_rules
+from agentic_underwriting.policy.rules import (
+    HO3_V1_PATH,
+    HO3_V2_PATH,
+    PolicyRules,
+    load_rules,
+)
 
 
 def _valid_eligibility() -> dict[str, Any]:
@@ -297,7 +302,94 @@ def _approved_ho3_v1_rules() -> dict[str, Any]:
 def test_load_rules_shipped_ho3_v1_file_holds_the_approved_rules():
     rules = load_rules(HO3_V1_PATH)
 
-    assert rules.model_dump(mode="json") == _approved_ho3_v1_rules()
+    # Sections added in later rule versions are absent from version 1.
+    assert rules.model_dump(mode="json", exclude_none=True) == _approved_ho3_v1_rules()
+
+
+def test_load_rules_shipped_ho3_v2_file_adds_only_the_evidence_rules_to_ho3_v1():
+    v1 = load_rules(HO3_V1_PATH).model_dump(mode="json")
+    expected = {
+        **v1,
+        "version": "ho3_v2",
+        "missing_part_score": 50,
+        "evidence": {
+            "score_higher_risk_on_disagreement": True,
+            "fill_blank_from_record": True,
+        },
+        "eligibility": {
+            **v1["eligibility"],
+            "supported_property_types": ["single_family"],
+            "outcomes": {
+                **v1["eligibility"]["outcomes"],
+                "unsupported_property_type": "refer",
+                "unverified_property_type": "refer",
+                "provisional_score": "refer",
+            },
+        },
+    }
+
+    v2 = load_rules(HO3_V2_PATH).model_dump(mode="json")
+
+    assert v2 == expected
+
+
+PROPERTY_TYPE_OUTCOMES = {
+    "unsupported_property_type": "refer",
+    "unverified_property_type": "refer",
+}
+
+
+@pytest.mark.parametrize(
+    "eligibility_changes",
+    [
+        {"supported_property_types": ["single_family"]},
+        {"supported_property_types": [], "outcomes": PROPERTY_TYPE_OUTCOMES},
+        {"outcomes": PROPERTY_TYPE_OUTCOMES},
+        {
+            "supported_property_types": ["single_family"],
+            "outcomes": {"unsupported_property_type": "refer"},
+        },
+    ],
+    ids=[
+        "types_without_their_outcomes",
+        "no_type_supported",
+        "outcomes_without_any_types",
+        "one_outcome_missing",
+    ],
+)
+def test_policy_rules_incomplete_property_type_rules_raise_validation_error(
+    eligibility_changes,
+):
+    eligibility = _valid_eligibility()
+    eligibility["outcomes"] = {
+        **eligibility["outcomes"],
+        **eligibility_changes.get("outcomes", {}),
+    }
+    if "supported_property_types" in eligibility_changes:
+        eligibility["supported_property_types"] = eligibility_changes[
+            "supported_property_types"
+        ]
+
+    with pytest.raises(ValidationError):
+        _rules(eligibility=eligibility)
+
+
+@pytest.mark.parametrize(
+    ("missing_part_score", "provisional_outcome"),
+    [(50, None), (None, "refer")],
+    ids=["score_without_its_outcome", "outcome_without_a_score"],
+)
+def test_policy_rules_provisional_score_without_its_referral_raises_validation_error(
+    missing_part_score, provisional_outcome
+):
+    rules = _valid_rules()
+    if missing_part_score is not None:
+        rules["missing_part_score"] = missing_part_score
+    if provisional_outcome is not None:
+        rules["eligibility"]["outcomes"]["provisional_score"] = provisional_outcome
+
+    with pytest.raises(ValidationError, match="must be given together"):
+        PolicyRules.model_validate(rules)
 
 
 def test_load_rules_empty_file_raises_validation_error(tmp_path):

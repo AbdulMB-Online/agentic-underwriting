@@ -19,9 +19,12 @@ class ScoringAssumption(StrEnum):
 class RiskScore(BaseModel):
     """The scores for one application under one version of the rules.
 
-    A score that could not be worked out is None, and unscored names the
-    parts behind it. The total and band need every part. assumptions names
-    every rule that stood in for an answer the applicant did not give.
+    unscored names every part that could not be worked out. Under rules
+    that give a score for a missing part, each of those parts was scored at
+    that assumed value and provisional is True. Under other rules their
+    scores are None, and so are the total and band, which need every part.
+    assumptions names every rule that stood in for an answer the applicant
+    did not give.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -35,6 +38,7 @@ class RiskScore(BaseModel):
     safety: float | None
     unscored: tuple[str, ...]
     assumptions: tuple[ScoringAssumption, ...]
+    provisional: bool = False
 
 
 def condition_score(condition: Condition, rules: PolicyRules) -> int | None:
@@ -123,11 +127,11 @@ def _weighted_mix(*weighted_parts: tuple[float | None, int]) -> float | None:
 
 def structural_score(
     *,
-    roof: int | None,
-    electrical: int | None,
-    plumbing: int | None,
-    building_age: int | None,
-    known_damage: int | None,
+    roof: float | None,
+    electrical: float | None,
+    plumbing: float | None,
+    building_age: float | None,
+    known_damage: float | None,
     rules: PolicyRules,
 ) -> float | None:
     weights = rules.structural_weights
@@ -142,8 +146,8 @@ def structural_score(
 
 def safety_score(
     *,
-    smoke_detectors: int | None,
-    swimming_pool: int | None,
+    smoke_detectors: float | None,
+    swimming_pool: float | None,
     rules: PolicyRules,
 ) -> float | None:
     weights = rules.safety_weights
@@ -218,25 +222,7 @@ def score_risk(
     smoke_detectors = smoke_detector_score(application.smoke_detectors, rules)
     swimming_pool = swimming_pool_score(application.swimming_pool, rules)
 
-    structural = structural_score(
-        roof=roof,
-        electrical=electrical,
-        plumbing=plumbing,
-        building_age=building_age,
-        known_damage=known_damage,
-        rules=rules,
-    )
-    safety = safety_score(
-        smoke_detectors=smoke_detectors, swimming_pool=swimming_pool, rules=rules
-    )
-    total = total_score(
-        structural=structural,
-        environmental=environmental,
-        claims=claims,
-        safety=safety,
-        rules=rules,
-    )
-    parts = {
+    parts: dict[str, float | None] = {
         "roof": roof,
         "electrical": electrical,
         "plumbing": plumbing,
@@ -247,14 +233,46 @@ def score_risk(
         "smoke_detectors": smoke_detectors,
         "swimming_pool": swimming_pool,
     }
+    unscored = tuple(name for name, score in parts.items() if score is None)
+    # Under rules that say so, a part that could not be scored takes a stated
+    # middle value. The score is then provisional, and unscored still names
+    # every part that was assumed.
+    assumed = rules.missing_part_score
+    provisional = bool(unscored) and assumed is not None
+    if provisional:
+        parts = {
+            name: assumed if score is None else score for name, score in parts.items()
+        }
+
+    structural = structural_score(
+        roof=parts["roof"],
+        electrical=parts["electrical"],
+        plumbing=parts["plumbing"],
+        building_age=parts["building_age"],
+        known_damage=parts["known_damage"],
+        rules=rules,
+    )
+    safety = safety_score(
+        smoke_detectors=parts["smoke_detectors"],
+        swimming_pool=parts["swimming_pool"],
+        rules=rules,
+    )
+    total = total_score(
+        structural=structural,
+        environmental=parts["environmental"],
+        claims=parts["claims"],
+        safety=safety,
+        rules=rules,
+    )
     return RiskScore(
         rules_version=rules.version,
         total=total,
         band=None if total is None else risk_band(total, rules),
         structural=structural,
-        environmental=environmental,
-        claims=claims,
+        environmental=parts["environmental"],
+        claims=parts["claims"],
         safety=safety,
-        unscored=tuple(name for name, score in parts.items() if score is None),
+        unscored=unscored,
         assumptions=tuple(assumptions),
+        provisional=provisional,
     )
