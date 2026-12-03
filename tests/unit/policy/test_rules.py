@@ -29,6 +29,20 @@ def _valid_rules() -> dict[str, Any]:
         "no_smoke_detectors_score": 100,
         "swimming_pool_score": 50,
         "safety_weights": {"smoke_detectors": 40, "swimming_pool": 60},
+        "total_weights": {
+            "structural": 40,
+            "environmental": 30,
+            "claims": 20,
+            "safety": 10,
+        },
+        "risk_bands": {
+            "bands": [
+                {"below": 35, "band": "low"},
+                {"below": 60, "band": "moderate"},
+                {"below": 80, "band": "high"},
+            ],
+            "highest": "very_high",
+        },
         "structural_weights": {
             "roof": 35,
             "electrical": 15,
@@ -107,6 +121,24 @@ def test_scoring_rules_unlisted_section_raises_validation_error():
             },
         ),
         ("safety_weights", {"smoke_detectors": 50, "swimming_pool": 60}),
+        (
+            "total_weights",
+            {"structural": 50, "environmental": 30, "claims": 20, "safety": 10},
+        ),
+        (
+            "risk_bands",
+            {
+                "bands": [
+                    {"below": 60, "band": "moderate"},
+                    {"below": 35, "band": "low"},
+                ],
+                "highest": "very_high",
+            },
+        ),
+        (
+            "risk_bands",
+            {"bands": [{"below": 35, "band": "low"}], "highest": "extreme"},
+        ),
     ],
     ids=[
         "blank_version",
@@ -120,6 +152,9 @@ def test_scoring_rules_unlisted_section_raises_validation_error():
         "negative_band_age",
         "structural_weights_not_adding_up_to_100",
         "safety_weights_not_adding_up_to_100",
+        "total_weights_not_adding_up_to_100",
+        "risk_bands_out_of_order",
+        "unlisted_risk_band",
     ],
 )
 def test_scoring_rules_malformed_section_raises_validation_error(section, value):
@@ -155,6 +190,20 @@ def _approved_ho3_v1_rules() -> dict[str, Any]:
         "no_smoke_detectors_score": 100,
         "swimming_pool_score": 50,
         "safety_weights": {"smoke_detectors": 40, "swimming_pool": 60},
+        "total_weights": {
+            "structural": 40,
+            "environmental": 30,
+            "claims": 20,
+            "safety": 10,
+        },
+        "risk_bands": {
+            "bands": [
+                {"below": 35, "band": "low"},
+                {"below": 60, "band": "moderate"},
+                {"below": 80, "band": "high"},
+            ],
+            "highest": "very_high",
+        },
         "structural_weights": {
             "roof": 35,
             "electrical": 15,

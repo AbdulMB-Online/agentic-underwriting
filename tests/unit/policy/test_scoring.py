@@ -1,18 +1,20 @@
 import pytest
 
 from agentic_underwriting.contracts.application import Condition, TriState
-from agentic_underwriting.policy.rules import ScoringRules
+from agentic_underwriting.policy.rules import RiskBand, ScoringRules
 from agentic_underwriting.policy.scoring import (
     building_age_score,
     claims_score,
     condition_score,
     known_damage_score,
+    risk_band,
     roof_age_score,
     roof_score,
     safety_score,
     smoke_detector_score,
     structural_score,
     swimming_pool_score,
+    total_score,
 )
 
 ASSESSMENT_YEAR = 2026
@@ -41,6 +43,20 @@ RULES = ScoringRules.model_validate(
         "no_smoke_detectors_score": 100,
         "swimming_pool_score": 50,
         "safety_weights": {"smoke_detectors": 40, "swimming_pool": 60},
+        "total_weights": {
+            "structural": 40,
+            "environmental": 30,
+            "claims": 20,
+            "safety": 10,
+        },
+        "risk_bands": {
+            "bands": [
+                {"below": 35, "band": "low"},
+                {"below": 60, "band": "moderate"},
+                {"below": 80, "band": "high"},
+            ],
+            "highest": "very_high",
+        },
         "structural_weights": {
             "roof": 35,
             "electrical": 15,
@@ -65,6 +81,16 @@ def _structural_parts(**overrides: int | None) -> dict[str, int | None]:
 
 def _safety_parts(**overrides: int | None) -> dict[str, int | None]:
     parts: dict[str, int | None] = {"smoke_detectors": 0, "swimming_pool": 0}
+    return {**parts, **overrides}
+
+
+def _total_parts(**overrides: float | None) -> dict[str, float | None]:
+    parts: dict[str, float | None] = {
+        "structural": 0,
+        "environmental": 0,
+        "claims": 0,
+        "safety": 0,
+    }
     return {**parts, **overrides}
 
 
@@ -369,3 +395,63 @@ def test_safety_score_part_without_score_gives_no_score(part):
     score = safety_score(**parts, rules=RULES)
 
     assert score is None
+
+
+def test_total_score_every_category_at_worst_scores_hundred():
+    parts = _total_parts(structural=100, environmental=100, claims=100, safety=100)
+
+    score = total_score(**parts, rules=RULES)
+
+    assert score == 100
+
+
+@pytest.mark.parametrize(
+    ("category", "weight"),
+    [("structural", 40), ("environmental", 30), ("claims", 20), ("safety", 10)],
+)
+def test_total_score_single_category_at_worst_scores_its_weight(category, weight):
+    parts = _total_parts(**{category: 100})
+
+    score = total_score(**parts, rules=RULES)
+
+    assert score == weight
+
+
+@pytest.mark.parametrize(
+    "category", ["structural", "environmental", "claims", "safety"]
+)
+def test_total_score_category_without_score_gives_no_score(category):
+    parts = _total_parts(**{category: None})
+
+    score = total_score(**parts, rules=RULES)
+
+    assert score is None
+
+
+@pytest.mark.parametrize(
+    ("total", "expected"),
+    [
+        (0, RiskBand.LOW),
+        (34.9, RiskBand.LOW),
+        (35, RiskBand.MODERATE),
+        (59.9, RiskBand.MODERATE),
+        (60, RiskBand.HIGH),
+        (79.9, RiskBand.HIGH),
+        (80, RiskBand.VERY_HIGH),
+        (100, RiskBand.VERY_HIGH),
+    ],
+    ids=[
+        "zero",
+        "just_under_35",
+        "exactly_35",
+        "just_under_60",
+        "exactly_60",
+        "just_under_80",
+        "exactly_80",
+        "one_hundred",
+    ],
+)
+def test_risk_band_total_falls_in_its_band(total, expected):
+    band = risk_band(total, RULES)
+
+    assert band is expected
