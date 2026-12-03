@@ -9,7 +9,7 @@ from agentic_underwriting.contracts.application import (
     OccupancyType,
     TriState,
 )
-from agentic_underwriting.policy.rules import EligibilityOutcome, EligibilityRules
+from agentic_underwriting.policy.rules import EligibilityOutcome, PolicyRules
 
 
 class EligibilityRule(StrEnum):
@@ -31,11 +31,23 @@ class EligibilityFinding(BaseModel):
     field: str
 
 
+class EligibilityResult(BaseModel):
+    """Every finding for one application under one version of the rules.
+
+    No findings means the application is eligible.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    rules_version: str
+    findings: tuple[EligibilityFinding, ...]
+
+
 def check_eligibility(
-    application: NormalizedApplication, rules: EligibilityRules
-) -> tuple[EligibilityFinding, ...]:
-    """Return every finding. An empty result means the application is eligible."""
-    outcomes = rules.outcomes
+    application: NormalizedApplication, rules: PolicyRules
+) -> EligibilityResult:
+    supported_states = rules.eligibility.supported_states
+    outcomes = rules.eligibility.outcomes
     findings: list[EligibilityFinding] = []
 
     def report(rule: EligibilityRule, outcome: EligibilityOutcome, field: str) -> None:
@@ -46,7 +58,7 @@ def check_eligibility(
 
     if application.state is None:
         report_missing("state")
-    elif application.state not in rules.supported_states:
+    elif application.state not in supported_states:
         report(EligibilityRule.UNSUPPORTED_STATE, outcomes.unsupported_state, "state")
 
     if application.occupancy_type is OccupancyType.UNKNOWN:
@@ -79,4 +91,4 @@ def check_eligibility(
         elif answer is TriState.YES:
             report(rule, outcome, field)
 
-    return tuple(findings)
+    return EligibilityResult(rules_version=rules.version, findings=tuple(findings))
