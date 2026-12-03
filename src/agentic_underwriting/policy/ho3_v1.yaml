@@ -1,0 +1,111 @@
+# HO-3 policy rules, version 1.
+# Every score runs from 0 (no added risk) to 100 (highest risk).
+
+version: ho3_v1
+
+# Roof, electrical and plumbing condition.
+condition_scores:
+  good: 0
+  fair: 50
+  poor: 100
+
+# Each band covers ages up to and including up_to_years.
+roof_age:
+  bands:
+    - {up_to_years: 10, score: 0}
+    - {up_to_years: 20, score: 40}
+    - {up_to_years: 30, score: 70}
+  older_score: 100
+
+# The form asks: "Year the roof was last replaced. If it was never replaced,
+# or you do not know, leave this blank and the year the home was built is used."
+# A roof cannot be older than the home, so this is the oldest it can be.
+missing_roof_year_uses_year_built: true
+
+building_age:
+  bands:
+    - {up_to_years: 19, score: 0}
+    - {up_to_years: 49, score: 30}
+    - {up_to_years: 79, score: 60}
+  older_score: 100
+
+# Score when the applicant reports known damage. No damage scores 0.
+known_damage_score: 100
+
+# Score by number of claims in the last five years: none, one, two, three.
+# The last score also applies to any higher count.
+prior_claims_scores: [0, 40, 70, 100]
+
+# Percent weights. They must add up to 100.
+structural_weights:
+  roof: 35
+  electrical: 15
+  plumbing: 15
+  building_age: 15
+  known_damage: 20
+
+# Score when the home has no smoke detectors. Having them scores 0.
+no_smoke_detectors_score: 100
+
+# Score when the home has a swimming pool. No pool scores 0.
+swimming_pool_score: 50
+
+# Percent weights. They must add up to 100.
+safety_weights:
+  smoke_detectors: 40
+  swimming_pool: 60
+
+# Percent weights for the total score. They must add up to 100.
+total_weights:
+  structural: 40
+  environmental: 30
+  claims: 20
+  safety: 10
+
+# A total below the limit falls in that band. Lowest limit first.
+risk_bands:
+  bands:
+    - {below: 35, band: low}
+    - {below: 60, band: moderate}
+    - {below: 80, band: high}
+  highest: very_high
+
+# Eligibility. A home that meets one of these conditions is never approved
+# automatically: deny declines it, refer sends it to an underwriter.
+# These conditions rest on the applicant's own answers, so each one refers.
+# A denial needs verified evidence.
+eligibility:
+  supported_states: [CA, CO, FL, IL, LA, NJ, NY, OK, TX, VA]
+  outcomes:
+    unsupported_state: refer
+    not_owner_occupied: refer
+    vacant: refer
+    business_use: refer
+    known_damage: refer
+    missing_information: refer
+
+# Every question listed here must be answered. An unanswered one is reported,
+# and the case goes to an underwriter. The roof replacement year is not listed,
+# because a blank answer is allowed for it.
+required_answers:
+  - full_name
+  - street
+  - city
+  - state
+  - zip_code
+  - occupancy_type
+  - business_use
+  - vacant
+  - roof_condition
+  - electrical_condition
+  - plumbing_condition
+  - known_damage
+  - requested_dwelling_coverage
+  - prior_claims_count_5yr
+  - year_built
+  - living_area_sqft
+  - construction_type
+  - roof_material
+  - heating_system
+  - smoke_detectors
+  - swimming_pool

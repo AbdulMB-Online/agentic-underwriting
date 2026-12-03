@@ -1,7 +1,5 @@
 # State and memory design
 
-Decided on 2 December 2026, before any agent or orchestration code was written. This document describes the design; the components are built in later pull requests.
-
 ## Decision
 
 The pipeline uses a **hybrid** of the two patterns: explicit typed message passing for every agent handoff, and one central case record as the durable source of truth.
@@ -19,15 +17,21 @@ flowchart LR
     S -->|validate, commit, audit| C
 ```
 
+
+
+
+
 ## Why hybrid
 
-| Need | Shared store only | Message passing only | Hybrid |
-|---|---|---|---|
-| Test one agent with a hardcoded input | Needs a store prepared first | Yes | Yes |
-| Control over who changes what | Any agent can write any key | Clear | Clear: one typed result per agent, one writer |
-| Recover after a failure mid-pipeline | Stored state survives | In-flight data is lost | Committed stages survive; work resumes after the last one |
-| Explain how a decision was reached | Writes are scattered across agents | Nothing durable to inspect | Every stage has a stored result, its evidence sources and an audit event |
-| Later agents see earlier evidence | Yes | Only if every message carries everything forward | Yes, through the projection |
+
+| Need                                  | Shared store only                  | Message passing only                             | Hybrid                                                                   |
+| ------------------------------------- | ---------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------ |
+| Test one agent with a hardcoded input | Needs a store prepared first       | Yes                                              | Yes                                                                      |
+| Control over who changes what         | Any agent can write any key        | Clear                                            | Clear: one typed result per agent, one writer                            |
+| Recover after a failure mid-pipeline  | Stored state survives              | In-flight data is lost                           | Committed stages survive; work resumes after the last one                |
+| Explain how a decision was reached    | Writes are scattered across agents | Nothing durable to inspect                       | Every stage has a stored result, its evidence sources and an audit event |
+| Later agents see earlier evidence     | Yes                                | Only if every message carries everything forward | Yes, through the projection                                              |
+
 
 1. **Underwriting decisions must be explainable.** A durable record of what each stage produced, and from which evidence, is required. Message passing alone leaves nothing to inspect afterwards.
 2. **Agents must be testable alone.** A function that takes a typed input and returns a typed result can be unit tested with a known input and a fake model. A shared store alone ties every agent to the store's contents.
@@ -38,12 +42,14 @@ The cost is two extra components, the orchestrator and the state manager, compar
 
 ## What each agent reads and produces
 
-| Agent | Reads | Produces |
-|---|---|---|
-| `intake_agent` | `RawApplication`: the submitted fields and optional free-text notes | `NormalizedApplication`: cleaned fields plus validation issues for missing, invalid or explicitly unknown values |
-| `enrichment_agent` | `EnrichmentInput`: the normalized application and the case ID | `EnrichmentResult`: evidence records with source and retrieval time, discrepancies between declared and found values, and gaps where evidence could not be obtained |
-| `risk_scoring_agent` | `RiskScoringInput`: the normalized application, the evidence with its discrepancies and gaps, and the pinned policy version | `RiskAssessment`: eligibility findings, factor breakdown, total score, classification, completeness and rule references |
-| `recommendation_agent` | `RecommendationInput`: the risk assessment, the material evidence and the policy rules that apply | `UnderwritingRecommendation`: advisory decision (approve, deny or refer), reason codes, rationale and next actions, or an explicit escalation to human review |
+
+| Agent                  | Reads                                                                                                                       | Produces                                                                                                                                                            |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `intake_agent`         | `RawApplication`: the submitted fields and optional free-text notes                                                         | `NormalizedApplication`: cleaned fields plus validation issues for missing, invalid or explicitly unknown values                                                    |
+| `enrichment_agent`     | `EnrichmentInput`: the normalized application and the case ID                                                               | `EnrichmentResult`: evidence records with source and retrieval time, discrepancies between declared and found values, and gaps where evidence could not be obtained |
+| `risk_scoring_agent`   | `RiskScoringInput`: the normalized application, the evidence with its discrepancies and gaps, and the pinned policy version | `RiskAssessment`: eligibility findings, factor breakdown, total score, classification, completeness and rule references                                             |
+| `recommendation_agent` | `RecommendationInput`: the risk assessment, the material evidence and the policy rules that apply                           | `UnderwritingRecommendation`: advisory decision (approve, deny or refer), reason codes, rationale and next actions, or an explicit escalation to human review       |
+
 
 Field-level detail for each contract is defined, with its tests, in the contracts pull request.
 
@@ -51,25 +57,29 @@ Field-level detail for each contract is defined, with its tests, in the contract
 
 Every agent makes a model call. Deterministic code owns every outcome that must be reproducible.
 
-| Agent | The model call contributes | Deterministic code owns |
-|---|---|---|
-| Intake | Interprets free-text notes and ambiguous declarations into candidate structured values, and flags what is unclear | Schema validation, required fields and allowed values. A missing value stays missing. |
-| Enrichment | Chooses which permitted lookups are still needed, and reconciles declared values against found values | The tool allowlist, lookup order, source and retrieval-time stamping, and identity matching |
-| Risk scoring | Classifies evidence into the policy's factor inputs where judgment is needed, and explains each factor with its rule reference | The eligibility gate, factor calculation, weighted score and completeness check. The score is computed, never generated. |
-| Recommendation | Drafts the rationale and next actions from the assessment and evidence, then reviews the draft once against the evidence | The decision itself, from thresholds and mandatory referral rules, and validation of reason codes and rule references |
+
+| Agent          | The model call contributes                                                                                                     | Deterministic code owns                                                                                                  |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| Intake         | Interprets free-text notes and ambiguous declarations into candidate structured values, and flags what is unclear              | Schema validation, required fields and allowed values. A missing value stays missing.                                    |
+| Enrichment     | Chooses which permitted lookups are still needed, and reconciles declared values against found values                          | The tool allowlist, lookup order, source and retrieval-time stamping, and identity matching                              |
+| Risk scoring   | Classifies evidence into the policy's factor inputs where judgment is needed, and explains each factor with its rule reference | The eligibility gate, factor calculation, weighted score and completeness check. The score is computed, never generated. |
+| Recommendation | Drafts the rationale and next actions from the assessment and evidence, then reviews the draft once against the evidence       | The decision itself, from thresholds and mandatory referral rules, and validation of reason codes and rule references    |
+
 
 If a model output fails validation, the case is referred to a human. It is never replaced with a guess.
 
 ## Where data lives
 
-| Data | Location | Written by |
-|---|---|---|
-| Case record: application, evidence, assessment, recommendation, status and version | PostgreSQL, the source of truth | State manager only |
-| Audit events | PostgreSQL, in the same transaction as the stage result | State manager |
-| Workflow progress: which stage runs next | LangGraph checkpoints, in separate tables | Orchestrator |
-| Request context: case ID, execution ID, trace context, policy version, deadline and budget | In memory, passed with each call | Orchestrator |
-| Traces: each agent's input, output, duration and token usage | Tracing backend | Tracing layer |
-| Cached external lookups | Redis | Integration layer |
+
+| Data                                                                                       | Location                                                | Written by         |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------- | ------------------ |
+| Case record: application, evidence, assessment, recommendation, status and version         | PostgreSQL, the source of truth                         | State manager only |
+| Audit events                                                                               | PostgreSQL, in the same transaction as the stage result | State manager      |
+| Workflow progress: which stage runs next                                                   | LangGraph checkpoints, in separate tables               | Orchestrator       |
+| Request context: case ID, execution ID, trace context, policy version, deadline and budget | In memory, passed with each call                        | Orchestrator       |
+| Traces: each agent's input, output, duration and token usage                               | Tracing backend                                         | Tracing layer      |
+| Cached external lookups                                                                    | Redis                                                   | Integration layer  |
+
 
 - The state manager is the only component that talks to storage, so unit tests replace it with an in-memory implementation.
 - Each committed result carries a version. A write based on a stale version is rejected, which prevents lost updates.
