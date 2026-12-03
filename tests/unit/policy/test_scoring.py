@@ -4,6 +4,7 @@ from agentic_underwriting.contracts.application import Condition, TriState
 from agentic_underwriting.policy.rules import RiskBand
 from agentic_underwriting.policy.scoring import (
     RiskScore,
+    ScoringAssumption,
     building_age_score,
     claims_score,
     condition_score,
@@ -454,6 +455,7 @@ def test_score_risk_mixed_application_reports_every_score(rules, make_applicatio
         claims=40,
         safety=30,
         unscored=(),
+        assumptions=(),
     )
 
 
@@ -515,7 +517,6 @@ def test_score_risk_environmental_score_adds_its_share_to_the_total(
 @pytest.mark.parametrize(
     ("field", "value", "part"),
     [
-        ("roof_replacement_year", None, "roof"),
         ("roof_condition", Condition.UNKNOWN, "roof"),
         ("electrical_condition", Condition.UNKNOWN, "electrical"),
         ("plumbing_condition", Condition.UNKNOWN, "plumbing"),
@@ -526,7 +527,6 @@ def test_score_risk_environmental_score_adds_its_share_to_the_total(
         ("swimming_pool", TriState.UNKNOWN, "swimming_pool"),
     ],
     ids=[
-        "missing_roof_year",
         "unknown_roof_condition",
         "unknown_electrical",
         "unknown_plumbing",
@@ -556,7 +556,7 @@ def test_score_risk_several_missing_facts_names_every_unscored_part(
     rules, make_application
 ):
     application = make_application(
-        roof_replacement_year=None, prior_claims_count_5yr=None
+        year_built=None, prior_claims_count_5yr=None
     )
 
     result = score_risk(
@@ -566,11 +566,11 @@ def test_score_risk_several_missing_facts_names_every_unscored_part(
         rules=rules,
     )
 
-    assert result.unscored == ("roof", "claims")
+    assert result.unscored == ("building_age", "claims")
 
 
 def test_score_risk_missing_fact_gives_no_total(rules, make_application):
-    application = make_application(roof_replacement_year=None)
+    application = make_application(year_built=None)
 
     result = score_risk(
         application,
@@ -583,7 +583,7 @@ def test_score_risk_missing_fact_gives_no_total(rules, make_application):
 
 
 def test_score_risk_missing_fact_gives_no_band(rules, make_application):
-    application = make_application(roof_replacement_year=None)
+    application = make_application(year_built=None)
 
     result = score_risk(
         application,
@@ -599,7 +599,7 @@ def test_score_risk_missing_fact_still_reports_the_scored_categories(
     rules, make_application
 ):
     application = make_application(
-        roof_replacement_year=None, prior_claims_count_5yr=1
+        year_built=None, prior_claims_count_5yr=1
     )
 
     result = score_risk(
@@ -628,3 +628,75 @@ def test_score_risk_unusable_environmental_score_is_named_as_unscored(
     )
 
     assert result.unscored == ("environmental",)
+
+
+def test_score_risk_missing_roof_year_scores_the_roof_from_the_year_built(
+    rules, make_application
+):
+    application = make_application(roof_replacement_year=None, year_built=1990)
+
+    result = score_risk(
+        application,
+        environmental_score=0,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=rules,
+    )
+
+    assert result.structural == 39.5
+
+
+def test_score_risk_missing_roof_year_reports_the_assumption(rules, make_application):
+    application = make_application(roof_replacement_year=None)
+
+    result = score_risk(
+        application,
+        environmental_score=0,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=rules,
+    )
+
+    assert result.assumptions == (ScoringAssumption.ROOF_YEAR_FROM_YEAR_BUILT,)
+
+
+def test_score_risk_given_roof_year_reports_no_assumption(rules, make_application):
+    application = make_application(roof_replacement_year=2020)
+
+    result = score_risk(
+        application,
+        environmental_score=0,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=rules,
+    )
+
+    assert result.assumptions == ()
+
+
+def test_score_risk_missing_roof_year_and_year_built_leaves_the_roof_unscored(
+    rules, make_application
+):
+    application = make_application(roof_replacement_year=None, year_built=None)
+
+    result = score_risk(
+        application,
+        environmental_score=0,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=rules,
+    )
+
+    assert result.unscored == ("roof", "building_age")
+
+
+def test_score_risk_missing_roof_year_without_the_rule_leaves_the_roof_unscored(
+    make_rules, make_application
+):
+    strict_rules = make_rules(missing_roof_year_uses_year_built=False)
+    application = make_application(roof_replacement_year=None)
+
+    result = score_risk(
+        application,
+        environmental_score=0,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=strict_rules,
+    )
+
+    assert result.unscored == ("roof",)

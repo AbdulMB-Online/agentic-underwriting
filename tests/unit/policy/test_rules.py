@@ -41,6 +41,7 @@ def _valid_rules() -> dict[str, Any]:
         },
         "known_damage_score": 100,
         "prior_claims_scores": [0, 40, 70, 100],
+        "missing_roof_year_uses_year_built": True,
         "no_smoke_detectors_score": 100,
         "swimming_pool_score": 50,
         "safety_weights": {"smoke_detectors": 40, "swimming_pool": 60},
@@ -119,6 +120,7 @@ def test_policy_rules_unlisted_section_raises_validation_error():
         ("condition_scores", {"good": 0, "fair": 50.5, "poor": 100}),
         ("condition_scores", {"good": 0, "fair": 50, "poor": 101}),
         ("prior_claims_scores", []),
+        ("missing_roof_year_uses_year_built", "yes"),
         (
             "roof_age",
             {
@@ -180,6 +182,7 @@ def test_policy_rules_unlisted_section_raises_validation_error():
         "fractional_score",
         "score_above_100",
         "no_claims_scores",
+        "roof_year_switch_as_text",
         "age_bands_out_of_order",
         "negative_band_age",
         "structural_weights_not_adding_up_to_100",
@@ -222,6 +225,7 @@ def _approved_ho3_v1_rules() -> dict[str, Any]:
         },
         "known_damage_score": 100,
         "prior_claims_scores": [0, 40, 70, 100],
+        "missing_roof_year_uses_year_built": True,
         "no_smoke_detectors_score": 100,
         "swimming_pool_score": 50,
         "safety_weights": {"smoke_detectors": 40, "swimming_pool": 60},

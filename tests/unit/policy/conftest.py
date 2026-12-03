@@ -81,6 +81,7 @@ def make_rules() -> Callable[..., PolicyRules]:
             },
             "known_damage_score": 100,
             "prior_claims_scores": [0, 40, 70, 100],
+            "missing_roof_year_uses_year_built": True,
             "structural_weights": {
                 "roof": 35,
                 "electrical": 15,
