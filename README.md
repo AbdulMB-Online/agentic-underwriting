@@ -4,7 +4,7 @@ A multi-agent pipeline that assesses HO-3 homeowners insurance applications. Fou
 
 ## Status
 
-The repository currently holds the project foundation (packaging, type checking, the test runner and continuous integration), the [state and memory design](docs/state-design.md), the contracts, the policy engine, the model adapter, the document reader, and the intake, enrichment and risk scoring agents. The recommendation agent and the pipeline arrive in later pull requests.
+The repository currently holds the project foundation (packaging, type checking, the test runner and continuous integration), the [state and memory design](docs/state-design.md), the contracts, the policy engine, the model adapter, the document reader, and all four agents: intake, enrichment, risk scoring and recommendation. Each agent can be called by itself. The pipeline that connects them arrives in a later pull request.
 
 ## Policy engine
 
@@ -123,6 +123,45 @@ A source can be taken down or slowed when the server starts, so a caller meets a
 
 The explanations are the model's own wording. Code checks their structure, not their accuracy; that is measured by evaluation.
 
+## Recommendation agent
+
+`recommendation_agent(assessment, model=model)` gives the advisory decision for one assessed case, shown as a traffic light. A person makes the binding decision.
+
+| Colour | Decision | When |
+|---|---|---|
+| Green | Approve | Every detail is present and confirmed, and the risk band is low or moderate |
+| Yellow | Refer | Something is missing, unconfirmed, assumed or in conflict, or the risk band is high. A person needs to look. |
+| Red | Decline | Every detail is present and confirmed, and the risk band is very high |
+
+A case is declined on its score only when nothing else is in doubt. If anything is, it goes to a person, whatever the score.
+
+Two parties decide, and the stricter one stands.
+
+- **The rules, in code.** Everything that counts against a case is already in its assessment. Each item is a reason, and the strictest outcome among them is the least strict decision the rules allow.
+- **The model, as reviewer.** It looks at the case as a whole and gives its own decision, approve or refer, with a rationale and next actions for the underwriter.
+
+| Rules allow | Model says | Decision |
+|---|---|---|
+| Approve | Approve | Approve |
+| Approve | Refer | Refer. The model saw a reason for caution. |
+| Refer or decline | Anything | What the rules say. The model cannot relax a rule. |
+
+The model can send a case to a person. It can never approve one the rules would not, and it cannot decline: declining a case needs a rule. The result records both decisions, so it is always clear who decided what.
+
+What counts against a case under the rules:
+
+| Found in the assessment | Outcome |
+|---|---|
+| An eligibility finding whose outcome in the rule file is `deny` | Decline |
+| Any other eligibility finding, including a provisional score | Refer |
+| A required question with no answer | Refer |
+| A lookup that produced no evidence | Refer |
+| A discrepancy between the applicant and a record | Refer |
+| No total score | Refer |
+| A risk band of high | Refer |
+| A risk band of very high, with something else also against the case | Refer |
+| A risk band of very high, with nothing else against the case | Decline |
+
 ## Model access
 
 Every model call goes through one narrow interface, `Model.generate(instructions, content, output_type)`, which returns an answer already in the requested shape together with the token counts.
@@ -166,7 +205,7 @@ uv run pytest -m "integration and not eval and not paid and not live"
 
 GitHub Actions runs all three commands on every pull request to `main`.
 
-The live checks call the real model through the adapter. For the intake agent they send one typed submission, one uploaded document, and the same document with an instruction planted in it. For the enrichment agent they plan the lookups for two cases against the mocked sources. For the risk scoring agent they explain two computed scores. They are never part of continuous integration, and each run makes a handful of small paid requests:
+The live checks call the real model through the adapter. For the intake agent they send one typed submission, one uploaded document, and the same document with an instruction planted in it. For the enrichment agent they plan the lookups for two cases against the mocked sources. For the risk scoring agent they explain two computed scores. For the recommendation agent they review three assessed cases. They are never part of continuous integration, and each run makes a handful of small paid requests:
 
 ```bash
 uv run --env-file .env pytest -m "live and paid" -rP
@@ -187,7 +226,7 @@ If `MOCK_SERVICES_URL` is set, start the mock server first, in a second terminal
 | Tab | What it does | Model call |
 |---|---|---|
 | Form | Each answer is picked in its fixed shape and run through the policy engine. Empty a box or pick "unknown" to see how a missing answer is handled. | None |
-| Free text (three agents) | Answers are typed the way an applicant would write them, or a `.txt` or `.pdf` document that holds them is uploaded. The intake agent turns them into the fixed shape, shown side by side with what was typed. The enrichment agent gathers evidence from the mocked sources. The risk scoring agent scores the case with that evidence, lists every value it scored in place of what was entered, and explains each part of the score. | A few paid requests per run |
+| Free text (four agents) | Answers are typed the way an applicant would write them, or a `.txt` or `.pdf` document that holds them is uploaded. The intake agent turns them into the fixed shape, shown side by side with what was typed. The enrichment agent gathers evidence from the mocked sources. The risk scoring agent scores the case with that evidence, lists every value it scored in place of what was entered, and explains each part of the score. The recommendation agent gives the advisory decision, with the rules' decision and the model's shown side by side. | A few paid requests per run |
 
 Sample documents to upload are in `playground/samples/`: an application as text and as a PDF, the same application with an instruction planted in it, and a short letter that is not an application.
 
