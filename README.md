@@ -35,6 +35,18 @@ uv run pytest -m "not integration and not slow and not eval and not paid and not
 
 GitHub Actions runs the same commands on every pull request to `main`.
 
+## Playground
+
+A one-page form for trying an application by hand. It builds an application from your answers and shows what the policy engine returns: unanswered questions, eligibility findings, the score with its parts, and any assumption used.
+
+```bash
+uv run --group ui streamlit run playground/app.py
+```
+
+The page opens in the browser at `http://localhost:8501`. Empty a box or pick "unknown" to see how a missing answer is handled.
+
+The page holds no rules of its own and is a developer aid. Streamlit is installed only by the `ui` group, so the default install and continuous integration do not need it.
+
 ## Layout
 
 | Path | Purpose |
@@ -42,6 +54,7 @@ GitHub Actions runs the same commands on every pull request to `main`.
 | `src/agentic_underwriting/` | Application package |
 | `src/agentic_underwriting/contracts/` | Typed contracts exchanged between agents |
 | `src/agentic_underwriting/policy/` | Versioned policy rules, risk scoring and eligibility checks |
+| `playground/app.py` | Page for trying an application by hand |
 | `docs/state-design.md` | State and memory design |
 | `tests/unit/` | Fast tests that need no network or infrastructure |
 | `.github/workflows/ci.yml` | Continuous integration workflow |
