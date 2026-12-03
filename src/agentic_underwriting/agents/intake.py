@@ -1,11 +1,14 @@
 """Intake agent: turns a submitted application into the fixed contract shape.
 
 The model reads what the applicant wrote and proposes one value per question.
-Plain code then checks every value against the contract, empties each one it
-rejects and records why. A gap is reported, never filled with a guess.
+Plain code then checks every value. A value is kept only when the applicant
+submitted something it could come from and the contract accepts it. Any other
+value is emptied and the reason recorded. A gap is reported, never filled
+with a guess.
 """
 
 import json
+import re
 from enum import StrEnum
 from typing import Any
 
@@ -65,14 +68,38 @@ is safe and a guessed value is not.
 
 In "declared_unknown", list the name of each question where the applicant said in \
 their own words that they do not know the answer, for example "not sure" or \
-"no idea". Leave out questions that were simply not answered.
+"no idea". Leave out questions that were simply not answered. Leave such a question \
+empty: a value given for a question listed here is thrown away.
+
+In "from_notes", add one entry for each question whose value you took from the \
+notes: the question name, and the exact words from the notes that give the answer. \
+Copy those words character for character and keep the quote short. A value taken \
+from the notes is accepted only when its quoted words are found in the notes, so a \
+paraphrase causes the value to be thrown away. Also add an entry when the notes say \
+something about a question but you cannot tell which value was meant, or the \
+applicant says there that they do not know. Leave that question empty.
+
+Never add a "from_notes" entry for a question that has a typed answer. The typed \
+answer is the source there, even when the notes say something different. An entry \
+for such a question means the two sources compete, so its value is thrown away and \
+an underwriter is asked to resolve it.
 """
+
+
+class NotesQuote(BaseModel):
+    """The words in the notes that the model says a question's answer rests on."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    question: str
+    quote: str
 
 
 class IntakeDraft(BaseModel):
     """What the model proposes: one value per question, looser than the contract.
 
-    Text and numbers carry no limits here, so code checks each one afterwards.
+    Text and numbers carry no limits here, and nothing here proves a value has
+    a source, so code checks each one afterwards.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -107,6 +134,7 @@ class IntakeDraft(BaseModel):
     swimming_pool: TriState
 
     declared_unknown: tuple[str, ...]
+    from_notes: tuple[NotesQuote, ...]
 
 
 def intake_agent(
@@ -142,11 +170,30 @@ def _content(raw_application: RawApplication) -> str:
 def _checked(
     draft: IntakeDraft, raw_application: RawApplication
 ) -> NormalizedApplication:
-    answers: dict[str, Any] = {
-        question: _without_blank_text(getattr(draft, question))
-        for question in QUESTIONS
-    }
+    quotes = _quotes_found_in_the_notes(draft, raw_application)
+    answers: dict[str, Any] = {}
     invalid: dict[str, str] = {}
+
+    for question in QUESTIONS:
+        answer = _without_blank_text(getattr(draft, question))
+        typed = _typed(raw_application, question)
+        if typed is not None and question in quotes:
+            # A typed answer wins over the notes. The model cited the notes
+            # anyway, so its value may come from the wrong source.
+            invalid[question] = (
+                f"both the typed answer {typed!r} and the notes "
+                f"{quotes[question]!r} answer this question"
+            )
+            answer = _emptied(answer)
+        elif typed is None and question not in quotes:
+            # Nothing was submitted for this question, so a value here is
+            # the model's own invention.
+            answer = _emptied(answer)
+        elif question in draft.declared_unknown:
+            # A value and "does not know" contradict each other. Neither
+            # is trusted, and the question is reported as not known.
+            answer = _emptied(answer)
+        answers[question] = answer
 
     for question, reason in _rejected_by_the_contract(answers).items():
         invalid[question] = f"{answers[question]!r} was not accepted: {reason}"
@@ -165,15 +212,51 @@ def _checked(
         if question in invalid:
             issues.append(_issue(question, IssueCode.INVALID, invalid[question]))
         elif _is_unanswered(answers[question]):
-            issues.append(_gap(question, draft, raw_application))
+            issues.append(_gap(question, draft, raw_application, quotes))
 
     return NormalizedApplication(**answers, issues=tuple(issues))
+
+
+def _typed(raw_application: RawApplication, question: str) -> str | None:
+    """What the applicant typed for a question, or None when it was left blank."""
+    typed: str | None = getattr(raw_application, question)
+    if typed is None or not typed.strip():
+        return None
+    return typed
+
+
+def _quotes_found_in_the_notes(
+    draft: IntakeDraft, raw_application: RawApplication
+) -> dict[str, str]:
+    """The model's quotes that really appear in the notes, keyed by question."""
+    notes = _plain(raw_application.notes or "")
+    found: dict[str, str] = {}
+    for evidence in draft.from_notes:
+        quote = _plain(evidence.quote)
+        if not quote:
+            continue
+        # Whole words only, so a single letter cannot pass as a quote.
+        if re.search(rf"(?<!\w){re.escape(quote)}(?!\w)", notes):
+            found.setdefault(evidence.question, evidence.quote.strip())
+    return found
+
+
+def _plain(text: str) -> str:
+    """Text with case and spacing differences removed, for comparing."""
+    return " ".join(text.split()).casefold()
 
 
 def _without_blank_text(answer: object) -> object:
     if isinstance(answer, str) and not answer.strip():
         return None
     return answer
+
+
+def _emptied(answer: object) -> object:
+    """The no-answer value for a question: unknown for a choice, else None."""
+    if isinstance(answer, StrEnum):
+        return type(answer)("unknown")
+    return None
 
 
 def _is_unanswered(answer: object) -> bool:
@@ -196,21 +279,31 @@ def _rejected_by_the_contract(answers: dict[str, Any]) -> dict[str, str]:
 
 
 def _gap(
-    question: str, draft: IntakeDraft, raw_application: RawApplication
+    question: str,
+    draft: IntakeDraft,
+    raw_application: RawApplication,
+    quotes: dict[str, str],
 ) -> ValidationIssue:
-    """Why a question has no answer: not known, not given, or not readable."""
-    if question in draft.declared_unknown:
+    """Why a question has no answer: not known, not readable, or not given."""
+    typed = _typed(raw_application, question)
+    said_something = typed is not None or question in quotes
+    if said_something and question in draft.declared_unknown:
         return _issue(
             question, IssueCode.DECLARED_UNKNOWN, "the applicant does not know"
         )
-    submitted = getattr(raw_application, question)
-    if submitted is None or not submitted.strip():
-        return _issue(question, IssueCode.MISSING, "no answer was given")
-    return _issue(
-        question,
-        IssueCode.INVALID,
-        f"could not be read from the submitted answer {submitted!r}",
-    )
+    if typed is not None:
+        return _issue(
+            question,
+            IssueCode.INVALID,
+            f"could not be read from the submitted answer {typed!r}",
+        )
+    if question in quotes:
+        return _issue(
+            question,
+            IssueCode.INVALID,
+            f"could not be read from the notes {quotes[question]!r}",
+        )
+    return _issue(question, IssueCode.MISSING, "no answer was given")
 
 
 def _issue(question: str, code: IssueCode, message: str) -> ValidationIssue:
