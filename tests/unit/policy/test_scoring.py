@@ -1,0 +1,263 @@
+import pytest
+
+from agentic_underwriting.contracts.application import Condition, TriState
+from agentic_underwriting.policy.rules import ScoringRules
+from agentic_underwriting.policy.scoring import (
+    building_age_score,
+    condition_score,
+    known_damage_score,
+    roof_age_score,
+    roof_score,
+    structural_score,
+)
+
+ASSESSMENT_YEAR = 2026
+RULES = ScoringRules.model_validate(
+    {
+        "version": "test_rules",
+        "condition_scores": {"good": 0, "fair": 50, "poor": 100},
+        "roof_age": {
+            "bands": [
+                {"up_to_years": 10, "score": 0},
+                {"up_to_years": 20, "score": 40},
+                {"up_to_years": 30, "score": 70},
+            ],
+            "older_score": 100,
+        },
+        "building_age": {
+            "bands": [
+                {"up_to_years": 19, "score": 0},
+                {"up_to_years": 49, "score": 30},
+                {"up_to_years": 79, "score": 60},
+            ],
+            "older_score": 100,
+        },
+        "known_damage_score": 100,
+        "structural_weights": {
+            "roof": 35,
+            "electrical": 15,
+            "plumbing": 15,
+            "building_age": 15,
+            "known_damage": 20,
+        },
+    }
+)
+
+
+def _structural_parts(**overrides: int | None) -> dict[str, int | None]:
+    parts: dict[str, int | None] = {
+        "roof": 0,
+        "electrical": 0,
+        "plumbing": 0,
+        "building_age": 0,
+        "known_damage": 0,
+    }
+    return {**parts, **overrides}
+
+
+def test_condition_score_good_scores_zero():
+    score = condition_score(Condition.GOOD, RULES)
+
+    assert score == 0
+
+
+def test_condition_score_fair_scores_fifty():
+    score = condition_score(Condition.FAIR, RULES)
+
+    assert score == 50
+
+
+def test_condition_score_poor_scores_hundred():
+    score = condition_score(Condition.POOR, RULES)
+
+    assert score == 100
+
+
+def test_condition_score_unknown_gives_no_score():
+    score = condition_score(Condition.UNKNOWN, RULES)
+
+    assert score is None
+
+
+@pytest.mark.parametrize(
+    ("age_years", "expected"),
+    [(0, 0), (10, 0), (11, 40), (20, 40), (21, 70), (30, 70), (31, 100)],
+    ids=[
+        "brand_new",
+        "ten_years",
+        "eleven_years",
+        "twenty_years",
+        "twenty_one_years",
+        "thirty_years",
+        "thirty_one_years",
+    ],
+)
+def test_roof_age_score_age_scores_by_band(age_years, expected):
+    score = roof_age_score(age_years, RULES)
+
+    assert score == expected
+
+
+def test_roof_age_score_negative_age_gives_no_score():
+    score = roof_age_score(-1, RULES)
+
+    assert score is None
+
+
+def test_roof_score_old_roof_in_good_condition_scores_by_age():
+    score = roof_score(
+        roof_replacement_year=2000,
+        roof_condition=Condition.GOOD,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=RULES,
+    )
+
+    assert score == 70
+
+
+def test_roof_score_new_roof_in_poor_condition_scores_by_condition():
+    score = roof_score(
+        roof_replacement_year=2020,
+        roof_condition=Condition.POOR,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=RULES,
+    )
+
+    assert score == 100
+
+
+def test_roof_score_unknown_condition_gives_no_score():
+    score = roof_score(
+        roof_replacement_year=2020,
+        roof_condition=Condition.UNKNOWN,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=RULES,
+    )
+
+    assert score is None
+
+
+def test_roof_score_missing_roof_year_gives_no_score():
+    score = roof_score(
+        roof_replacement_year=None,
+        roof_condition=Condition.GOOD,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=RULES,
+    )
+
+    assert score is None
+
+
+def test_roof_score_future_roof_year_gives_no_score():
+    score = roof_score(
+        roof_replacement_year=2030,
+        roof_condition=Condition.GOOD,
+        assessment_year=ASSESSMENT_YEAR,
+        rules=RULES,
+    )
+
+    assert score is None
+
+
+@pytest.mark.parametrize(
+    ("age_years", "expected"),
+    [(0, 0), (19, 0), (20, 30), (49, 30), (50, 60), (79, 60), (80, 100)],
+    ids=[
+        "brand_new",
+        "nineteen_years",
+        "twenty_years",
+        "forty_nine_years",
+        "fifty_years",
+        "seventy_nine_years",
+        "eighty_years",
+    ],
+)
+def test_building_age_score_age_scores_by_band(age_years, expected):
+    year_built = ASSESSMENT_YEAR - age_years
+
+    score = building_age_score(
+        year_built=year_built, assessment_year=ASSESSMENT_YEAR, rules=RULES
+    )
+
+    assert score == expected
+
+
+def test_building_age_score_future_year_built_gives_no_score():
+    score = building_age_score(
+        year_built=2030, assessment_year=ASSESSMENT_YEAR, rules=RULES
+    )
+
+    assert score is None
+
+
+def test_building_age_score_missing_year_built_gives_no_score():
+    score = building_age_score(
+        year_built=None, assessment_year=ASSESSMENT_YEAR, rules=RULES
+    )
+
+    assert score is None
+
+
+def test_known_damage_score_no_damage_scores_zero():
+    score = known_damage_score(TriState.NO, RULES)
+
+    assert score == 0
+
+
+def test_known_damage_score_damage_scores_hundred():
+    score = known_damage_score(TriState.YES, RULES)
+
+    assert score == 100
+
+
+def test_known_damage_score_unknown_gives_no_score():
+    score = known_damage_score(TriState.UNKNOWN, RULES)
+
+    assert score is None
+
+
+def test_structural_score_every_part_at_worst_scores_hundred():
+    parts = _structural_parts(
+        roof=100, electrical=100, plumbing=100, building_age=100, known_damage=100
+    )
+
+    score = structural_score(**parts, rules=RULES)
+
+    assert score == 100
+
+
+@pytest.mark.parametrize(
+    ("part", "weight"),
+    [
+        ("roof", 35),
+        ("electrical", 15),
+        ("plumbing", 15),
+        ("building_age", 15),
+        ("known_damage", 20),
+    ],
+)
+def test_structural_score_single_part_at_worst_scores_its_weight(part, weight):
+    parts = _structural_parts(**{part: 100})
+
+    score = structural_score(**parts, rules=RULES)
+
+    assert score == weight
+
+
+def test_structural_score_mixed_parts_keeps_the_decimal():
+    parts = _structural_parts(roof=70, electrical=50, building_age=30)
+
+    score = structural_score(**parts, rules=RULES)
+
+    assert score == 36.5
+
+
+@pytest.mark.parametrize(
+    "part", ["roof", "electrical", "plumbing", "building_age", "known_damage"]
+)
+def test_structural_score_part_without_score_gives_no_score(part):
+    parts = _structural_parts(**{part: None})
+
+    score = structural_score(**parts, rules=RULES)
+
+    assert score is None
