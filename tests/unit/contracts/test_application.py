@@ -3,7 +3,6 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from agentic_underwriting.contracts import application as application_contract
 from agentic_underwriting.contracts.application import (
     Condition,
     ConstructionType,
@@ -15,6 +14,7 @@ from agentic_underwriting.contracts.application import (
     RoofMaterial,
     TriState,
     ValidationIssue,
+    impossible_years,
 )
 
 MISSING_ZIP = ValidationIssue(
@@ -236,11 +236,6 @@ def test_normalized_application_one_year_missing_is_accepted(
 # ---------- NormalizedApplication: years in the future ----------
 
 
-@pytest.fixture
-def current_year_is_2026(monkeypatch):
-    monkeypatch.setattr(application_contract, "_current_year", lambda: 2026)
-
-
 @pytest.mark.parametrize(
     "years",
     [
@@ -262,6 +257,38 @@ def test_normalized_application_year_equal_to_this_year_is_accepted(
     application = _application(year_built=2026, roof_replacement_year=2026)
 
     assert application.year_built == 2026
+
+
+# ---------- impossible_years ----------
+
+
+@pytest.mark.parametrize(
+    ("year_built", "roof_replacement_year", "questions"),
+    [
+        (1998, 2015, set()),
+        (None, None, set()),
+        (2027, None, {"year_built"}),
+        (1998, 2027, {"roof_replacement_year"}),
+        (2012, 2005, {"year_built", "roof_replacement_year"}),
+        (2027, 2015, {"year_built"}),
+    ],
+    ids=[
+        "possible_years",
+        "no_years",
+        "year_built_in_the_future",
+        "roof_year_in_the_future",
+        "roof_before_the_home",
+        "future_year_built_is_not_also_a_roof_conflict",
+    ],
+)
+def test_impossible_years_names_each_question_with_an_impossible_year(
+    current_year_is_2026, year_built, roof_replacement_year, questions
+):
+    problems = impossible_years(
+        year_built=year_built, roof_replacement_year=roof_replacement_year
+    )
+
+    assert set(problems) == questions
 
 
 # ---------- Validation issues ----------
