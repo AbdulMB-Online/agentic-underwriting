@@ -7,24 +7,12 @@ Never part of CI. Each run makes one billable request:
 The checks are on structured answers, never on the model's wording.
 """
 
-import os
 from datetime import date
 
 import pytest
-from pydantic import BaseModel
 
 from agentic_underwriting.agents.intake import intake_agent
-from agentic_underwriting.contracts.application import (
-    IssueCode,
-    NormalizedApplication,
-    RawApplication,
-)
-from agentic_underwriting.model.anthropic_adapter import (
-    API_KEY_SETTING,
-    MODEL_SETTING,
-    anthropic_model_from_environment,
-)
-from agentic_underwriting.model.interface import Model, ModelReply
+from agentic_underwriting.contracts.application import IssueCode, RawApplication
 
 pytestmark = [pytest.mark.live, pytest.mark.slow, pytest.mark.paid]
 
@@ -55,40 +43,12 @@ SUBMISSION = RawApplication(
 )
 
 
-class _Recording:
-    """Passes each call to the real model and keeps the replies."""
-
-    def __init__(self, model: Model) -> None:
-        self._model = model
-        self.replies: list[ModelReply[BaseModel]] = []
-
-    def generate[Output: BaseModel](
-        self, *, instructions: str, content: str, output_type: type[Output]
-    ) -> ModelReply[Output]:
-        reply = self._model.generate(
-            instructions=instructions, content=content, output_type=output_type
-        )
-        self.replies.append(reply)
-        return reply
-
-
 @pytest.fixture(scope="module")
-def application() -> NormalizedApplication:
+def application(real_model):
     """The one paid call, shared by every check in this file."""
-    missing = [
-        setting
-        for setting in (API_KEY_SETTING, MODEL_SETTING)
-        if not os.environ.get(setting)
-    ]
-    if missing:
-        pytest.skip(f"{' and '.join(missing)} not set")
-    model = _Recording(anthropic_model_from_environment())
+    normalized = intake_agent(SUBMISSION, model=real_model)
 
-    normalized = intake_agent(SUBMISSION, model=model)
-
-    reply = model.replies[0]
-    print(f"model: {reply.model}")
-    print(f"tokens in: {reply.usage.input_tokens}, out: {reply.usage.output_tokens}")
+    print(real_model.last_call())
     print(normalized.model_dump_json(indent=2))
     return normalized
 
