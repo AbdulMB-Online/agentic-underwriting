@@ -1,8 +1,9 @@
 """Policy rules: the numbers the policy code reads, loaded from a rule file."""
 
+from collections.abc import Hashable
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Any, Self
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -144,5 +145,27 @@ class PolicyRules(_RulesModel):
         return scores
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """A safe YAML loader that rejects a mapping with a repeated key.
+
+    Plain YAML loading keeps the last value and drops the earlier one silently.
+    """
+
+    def construct_mapping(
+        self, node: yaml.MappingNode, deep: bool = False
+    ) -> dict[Hashable, Any]:
+        mapping = super().construct_mapping(node, deep=deep)
+        seen: set[Hashable] = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if key in seen:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"found repeated key {key!r}", key_node.start_mark
+                )
+            seen.add(key)
+        return mapping
+
+
 def load_rules(path: Path) -> PolicyRules:
-    return PolicyRules.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    text = path.read_text(encoding="utf-8")
+    return PolicyRules.model_validate(yaml.load(text, Loader=_UniqueKeyLoader))
