@@ -53,6 +53,13 @@ def known_damage_score(known_damage: TriState, rules: ScoringRules) -> int | Non
     return None
 
 
+def claims_score(prior_claims_count: int | None, rules: ScoringRules) -> int | None:
+    if prior_claims_count is None or prior_claims_count < 0:
+        return None
+    scores = rules.prior_claims_scores
+    return scores[min(prior_claims_count, len(scores) - 1)]
+
+
 def structural_score(
     *,
     roof: int | None,

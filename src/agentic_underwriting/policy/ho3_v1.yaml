@@ -27,6 +27,10 @@ building_age:
 # Score when the applicant reports known damage. No damage scores 0.
 known_damage_score: 100
 
+# Score by number of claims in the last five years: none, one, two, three.
+# The last score also applies to any higher count.
+prior_claims_scores: [0, 40, 70, 100]
+
 # Percent weights. They must add up to 100.
 structural_weights:
   roof: 35

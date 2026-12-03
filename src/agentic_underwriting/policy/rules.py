@@ -67,6 +67,7 @@ class ScoringRules(_RulesModel):
     roof_age: AgeBands
     building_age: AgeBands
     known_damage_score: Score
+    prior_claims_scores: Annotated[tuple[Score, ...], Field(min_length=1)]
     structural_weights: StructuralWeights
 
     @field_validator("condition_scores")
