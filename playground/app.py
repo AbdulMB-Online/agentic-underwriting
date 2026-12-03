@@ -131,7 +131,8 @@ if submitted:
     except ValidationError as error:
         st.error("The application contract rejected these answers:")
         for problem in error.errors():
-            st.write(f"- **{problem['loc'][0]}**: {problem['msg']}")
+            where = f"**{problem['loc'][0]}**: " if problem["loc"] else ""
+            st.write(f"- {where}{problem['msg']}")
         st.stop()
 
     completeness = check_completeness(application, rules)

@@ -1,7 +1,8 @@
 """Application contracts: the submitted form and its normalized version."""
 
+from datetime import date
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Self
 
 from pydantic import (
     BaseModel,
@@ -10,12 +11,17 @@ from pydantic import (
     NonNegativeInt,
     PositiveInt,
     StringConstraints,
+    model_validator,
 )
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 StateCode = Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]
 ZipCode = Annotated[str, StringConstraints(pattern=r"^\d{5}(-\d{4})?$")]
 Year = Annotated[int, Field(ge=1600, le=2100)]
+
+
+def _current_year() -> int:
+    return date.today().year
 
 
 class TriState(StrEnum):
@@ -163,3 +169,29 @@ class NormalizedApplication(BaseModel):
     swimming_pool: TriState
 
     issues: tuple[ValidationIssue, ...] = ()
+
+    @model_validator(mode="after")
+    def _years_are_not_in_the_future(self) -> Self:
+        this_year = _current_year()
+        years = {
+            "year built": self.year_built,
+            "roof replacement year": self.roof_replacement_year,
+        }
+        in_the_future = [
+            f"{name} {year}"
+            for name, year in years.items()
+            if year is not None and year > this_year
+        ]
+        if in_the_future:
+            raise ValueError(f"{' and '.join(in_the_future)} cannot be in the future")
+        return self
+
+    @model_validator(mode="after")
+    def _roof_is_not_older_than_the_home(self) -> Self:
+        roof_year = self.roof_replacement_year
+        year_built = self.year_built
+        if roof_year is not None and year_built is not None and roof_year < year_built:
+            raise ValueError(
+                f"roof replacement year {roof_year} is before year built {year_built}"
+            )
+        return self
