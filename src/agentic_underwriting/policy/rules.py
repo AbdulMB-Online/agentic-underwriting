@@ -1,4 +1,4 @@
-"""Scoring rules: the numbers the scoring code reads, loaded from a rule file."""
+"""Policy rules: the numbers the policy code reads, loaded from a rule file."""
 
 from enum import StrEnum
 from pathlib import Path
@@ -96,8 +96,8 @@ class RiskBands(_RulesModel):
         return self
 
 
-class ScoringRules(_RulesModel):
-    """One version of the scoring rules."""
+class PolicyRules(_RulesModel):
+    """One version of the policy rules."""
 
     version: Text
     condition_scores: dict[Condition, Score]
@@ -122,5 +122,5 @@ class ScoringRules(_RulesModel):
         return scores
 
 
-def load_rules(path: Path) -> ScoringRules:
-    return ScoringRules.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+def load_rules(path: Path) -> PolicyRules:
+    return PolicyRules.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))

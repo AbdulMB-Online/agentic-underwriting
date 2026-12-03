@@ -1,4 +1,4 @@
-# HO-3 scoring rules, version 1.
+# HO-3 policy rules, version 1.
 # Every score runs from 0 (no added risk) to 100 (highest risk).
 
 version: ho3_v1

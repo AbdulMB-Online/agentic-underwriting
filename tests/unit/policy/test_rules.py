@@ -3,7 +3,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from agentic_underwriting.policy.rules import HO3_V1_PATH, ScoringRules, load_rules
+from agentic_underwriting.policy.rules import HO3_V1_PATH, PolicyRules, load_rules
 
 
 def _valid_rules() -> dict[str, Any]:
@@ -53,35 +53,35 @@ def _valid_rules() -> dict[str, Any]:
     }
 
 
-def _rules(**overrides: Any) -> ScoringRules:
-    return ScoringRules.model_validate({**_valid_rules(), **overrides})
+def _rules(**overrides: Any) -> PolicyRules:
+    return PolicyRules.model_validate({**_valid_rules(), **overrides})
 
 
-# ---------- ScoringRules ----------
+# ---------- PolicyRules ----------
 
 
-def test_scoring_rules_well_formed_rules_are_accepted():
+def test_policy_rules_well_formed_rules_are_accepted():
     rules = _rules()
 
     assert rules.version == "test_rules"
 
 
-def test_scoring_rules_is_immutable():
+def test_policy_rules_is_immutable():
     rules = _rules()
 
     with pytest.raises(ValidationError):
         setattr(rules, "version", "changed")
 
 
-def test_scoring_rules_missing_section_raises_validation_error():
+def test_policy_rules_missing_section_raises_validation_error():
     fields = _valid_rules()
     del fields["structural_weights"]
 
     with pytest.raises(ValidationError):
-        ScoringRules.model_validate(fields)
+        PolicyRules.model_validate(fields)
 
 
-def test_scoring_rules_unlisted_section_raises_validation_error():
+def test_policy_rules_unlisted_section_raises_validation_error():
     with pytest.raises(ValidationError):
         _rules(favourite_colour="blue")
 
@@ -157,7 +157,7 @@ def test_scoring_rules_unlisted_section_raises_validation_error():
         "unlisted_risk_band",
     ],
 )
-def test_scoring_rules_malformed_section_raises_validation_error(section, value):
+def test_policy_rules_malformed_section_raises_validation_error(section, value):
     with pytest.raises(ValidationError):
         _rules(**{section: value})
 

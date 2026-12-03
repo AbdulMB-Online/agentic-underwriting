@@ -7,7 +7,7 @@ from agentic_underwriting.contracts.application import (
     NormalizedApplication,
     TriState,
 )
-from agentic_underwriting.policy.rules import AgeBands, RiskBand, ScoringRules
+from agentic_underwriting.policy.rules import AgeBands, RiskBand, PolicyRules
 
 
 class RiskScore(BaseModel):
@@ -29,7 +29,7 @@ class RiskScore(BaseModel):
     unscored: tuple[str, ...]
 
 
-def condition_score(condition: Condition, rules: ScoringRules) -> int | None:
+def condition_score(condition: Condition, rules: PolicyRules) -> int | None:
     return rules.condition_scores.get(condition)
 
 
@@ -42,7 +42,7 @@ def _age_band_score(age_years: int, age_bands: AgeBands) -> int | None:
     return age_bands.older_score
 
 
-def roof_age_score(age_years: int, rules: ScoringRules) -> int | None:
+def roof_age_score(age_years: int, rules: PolicyRules) -> int | None:
     return _age_band_score(age_years, rules.roof_age)
 
 
@@ -51,7 +51,7 @@ def roof_score(
     roof_replacement_year: int | None,
     roof_condition: Condition,
     assessment_year: int,
-    rules: ScoringRules,
+    rules: PolicyRules,
 ) -> int | None:
     if roof_replacement_year is None:
         return None
@@ -63,7 +63,7 @@ def roof_score(
 
 
 def building_age_score(
-    *, year_built: int | None, assessment_year: int, rules: ScoringRules
+    *, year_built: int | None, assessment_year: int, rules: PolicyRules
 ) -> int | None:
     if year_built is None:
         return None
@@ -78,19 +78,19 @@ def _yes_no_score(answer: TriState, *, yes: int, no: int) -> int | None:
     return None
 
 
-def known_damage_score(known_damage: TriState, rules: ScoringRules) -> int | None:
+def known_damage_score(known_damage: TriState, rules: PolicyRules) -> int | None:
     return _yes_no_score(known_damage, yes=rules.known_damage_score, no=0)
 
 
-def smoke_detector_score(smoke_detectors: TriState, rules: ScoringRules) -> int | None:
+def smoke_detector_score(smoke_detectors: TriState, rules: PolicyRules) -> int | None:
     return _yes_no_score(smoke_detectors, yes=0, no=rules.no_smoke_detectors_score)
 
 
-def swimming_pool_score(swimming_pool: TriState, rules: ScoringRules) -> int | None:
+def swimming_pool_score(swimming_pool: TriState, rules: PolicyRules) -> int | None:
     return _yes_no_score(swimming_pool, yes=rules.swimming_pool_score, no=0)
 
 
-def claims_score(prior_claims_count: int | None, rules: ScoringRules) -> int | None:
+def claims_score(prior_claims_count: int | None, rules: PolicyRules) -> int | None:
     if prior_claims_count is None or prior_claims_count < 0:
         return None
     scores = rules.prior_claims_scores
@@ -114,7 +114,7 @@ def structural_score(
     plumbing: int | None,
     building_age: int | None,
     known_damage: int | None,
-    rules: ScoringRules,
+    rules: PolicyRules,
 ) -> float | None:
     weights = rules.structural_weights
     return _weighted_mix(
@@ -130,7 +130,7 @@ def safety_score(
     *,
     smoke_detectors: int | None,
     swimming_pool: int | None,
-    rules: ScoringRules,
+    rules: PolicyRules,
 ) -> float | None:
     weights = rules.safety_weights
     return _weighted_mix(
@@ -145,7 +145,7 @@ def total_score(
     environmental: float | None,
     claims: float | None,
     safety: float | None,
-    rules: ScoringRules,
+    rules: PolicyRules,
 ) -> float | None:
     weights = rules.total_weights
     return _weighted_mix(
@@ -156,7 +156,7 @@ def total_score(
     )
 
 
-def risk_band(total: float, rules: ScoringRules) -> RiskBand:
+def risk_band(total: float, rules: PolicyRules) -> RiskBand:
     for limit in rules.risk_bands.bands:
         if total < limit.below:
             return limit.band
@@ -168,7 +168,7 @@ def score_risk(
     *,
     environmental_score: float | None,
     assessment_year: int,
-    rules: ScoringRules,
+    rules: PolicyRules,
 ) -> RiskScore:
     roof = roof_score(
         roof_replacement_year=application.roof_replacement_year,

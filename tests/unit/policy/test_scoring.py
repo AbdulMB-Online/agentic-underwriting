@@ -11,7 +11,7 @@ from agentic_underwriting.contracts.application import (
     RoofMaterial,
     TriState,
 )
-from agentic_underwriting.policy.rules import RiskBand, ScoringRules
+from agentic_underwriting.policy.rules import RiskBand, PolicyRules
 from agentic_underwriting.policy.scoring import (
     RiskScore,
     building_age_score,
@@ -30,7 +30,7 @@ from agentic_underwriting.policy.scoring import (
 )
 
 ASSESSMENT_YEAR = 2026
-RULES = ScoringRules.model_validate(
+RULES = PolicyRules.model_validate(
     {
         "version": "test_rules",
         "condition_scores": {"good": 0, "fair": 50, "poor": 100},
