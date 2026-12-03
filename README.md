@@ -13,6 +13,8 @@ The policy engine scores an application and checks its eligibility with plain co
 - The numbers behind every score and eligibility outcome live in a versioned rule file, `src/agentic_underwriting/policy/ho3_v1.yaml`. The file is validated when it loads, and a malformed file is rejected.
 - A rule change is made as a new versioned file. Each result records the rule version that produced it.
 - A missing or unknown answer is never scored or treated as eligible. It is reported, so the case can go to an underwriter.
+- One blank answer has a rule: a blank roof replacement year is scored from the year the home was built, the oldest the roof can be, and the result says so.
+- A completeness check lists every required question the applicant left unanswered.
 
 ## Requirements
 
