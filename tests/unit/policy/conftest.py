@@ -103,3 +103,18 @@ def make_rules() -> Callable[..., PolicyRules]:
 @pytest.fixture
 def rules(make_rules: Callable[..., PolicyRules]) -> PolicyRules:
     return make_rules()
+
+
+@pytest.fixture
+def make_provisional_rules(
+    make_rules: Callable[..., PolicyRules],
+) -> Callable[..., PolicyRules]:
+    """The test rule set, with a score for a missing part and its referral."""
+
+    def _make(**section_overrides: Any) -> PolicyRules:
+        sections = make_rules().model_dump(mode="json", exclude_none=True)
+        sections["missing_part_score"] = 50
+        sections["eligibility"]["outcomes"]["provisional_score"] = "refer"
+        return PolicyRules.model_validate({**sections, **section_overrides})
+
+    return _make
