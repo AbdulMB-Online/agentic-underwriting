@@ -1,9 +1,15 @@
-"""Playground: try an application against the policy engine by hand.
+"""Playground: try an application by hand.
 
-Run with:  uv run --group ui streamlit run playground/app.py
+Run with:  uv run --env-file .env --group ui streamlit run playground/app.py
 
-The page holds no rules of its own. It builds an application from the form
-and shows what the policy engine returns for it.
+Two tabs:
+- Form: pick each answer in its fixed shape and run it through the policy
+  engine. It makes no model call.
+- Free text: type answers the way an applicant would. The intake agent calls
+  the real model to turn them into the fixed shape, and the result is run
+  through the policy engine. Each run is one paid request.
+
+The page holds no rules of its own. It shows what the package returns.
 """
 
 from datetime import date
@@ -13,15 +19,21 @@ from typing import Any
 import streamlit as st
 from pydantic import ValidationError
 
+from agentic_underwriting.agents.intake import QUESTIONS, intake_agent
 from agentic_underwriting.contracts.application import (
     Condition,
     ConstructionType,
     HeatingSystem,
     NormalizedApplication,
     OccupancyType,
+    RawApplication,
     RoofMaterial,
     TriState,
 )
+from agentic_underwriting.model.anthropic_adapter import (
+    anthropic_model_from_environment,
+)
+from agentic_underwriting.model.interface import ModelError
 from agentic_underwriting.policy.completeness import check_completeness
 from agentic_underwriting.policy.eligibility import check_eligibility
 from agentic_underwriting.policy.rules import HO3_V1_PATH, load_rules
@@ -34,6 +46,47 @@ WHOLE_NUMBER_ANSWERS = (
     "living_area_sqft",
     "roof_replacement_year",
 )
+
+# A starting point for the free-text tab: answers as an applicant might type them.
+EXAMPLE_SUBMISSION = {
+    "full_name": "alex sample",
+    "street": "100 Example Street",
+    "city": "princeton",
+    "state": "new jersey",
+    "zip_code": "",
+    "occupancy_type": "I live here full time, it is my only home",
+    "business_use": "no",
+    "vacant": "nope",
+    "roof_replacement_year": "about 5 years ago",
+    "roof_condition": "good",
+    "electrical_condition": "no idea",
+    "plumbing_condition": "fair",
+    "known_damage": "no",
+    "requested_dwelling_coverage": "$350,000",
+    "prior_claims_count_5yr": "none",
+    "year_built": "1998",
+    "living_area_sqft": "around 1,800 sq ft",
+    "construction_type": "wood frame",
+    "roof_material": "asphalt shingles",
+    "heating_system": "gas furnace",
+    "smoke_detectors": "yes, on every floor",
+    "swimming_pool": "no",
+}
+EXAMPLE_NOTES = "The ZIP is 08540. The roof was replaced after a storm."
+
+# A second starting point: every box empty and all the answers in the notes.
+NOTES_ONLY_EXAMPLE = (
+    "My name is Alex Sample and I live at 100 Example Street, Princeton, "
+    "New Jersey 08540. I own the home and live there full time. It was built "
+    "in 1998 and the roof was replaced in 2015, it's in good shape. About "
+    "1,800 square feet, wood frame with asphalt shingles and a gas furnace. "
+    "No pool. Smoke detectors on every floor. No claims in the last five "
+    "years. I'd like $350,000 of coverage. Electrical and plumbing are both "
+    "in good condition. I don't run a business from the house, it isn't "
+    "vacant, and there is no damage I know of."
+)
+START_WITH_BOXES = "Answers typed in the boxes"
+START_WITH_NOTES = "Boxes empty, answers in the notes"
 
 
 def _label(member: StrEnum) -> str:
@@ -56,85 +109,27 @@ def _shown(score: float | None) -> str:
     return "no score" if score is None else f"{score:g}"
 
 
-st.set_page_config(page_title="Underwriting playground", layout="wide")
-st.title("Underwriting playground")
-st.caption(
-    "Fill in an application and run it through the policy engine. "
-    "Empty a box or pick unknown to see how a missing answer is handled."
-)
+def _answer_shown(answer: object) -> str:
+    if answer is None:
+        return "(empty)"
+    return _label(answer) if isinstance(answer, StrEnum) else str(answer)
 
-rules = load_rules(HO3_V1_PATH)
-answers: dict[str, Any] = {}
 
-with st.form("application"):
-    applicant, occupancy, condition = st.columns(3)
+def _policy_inputs(tab: str) -> tuple[int, int]:
+    """The two inputs the policy engine needs that no applicant supplies."""
+    st.subheader("Not on the form")
+    environmental_score = st.slider(
+        "Environmental hazard score", 0, 100, 0, key=f"{tab}_environmental"
+    )
+    assessment_year = st.number_input(
+        "Assessment year", value=date.today().year, key=f"{tab}_assessment_year"
+    )
+    return environmental_score, assessment_year
 
-    with applicant:
-        st.subheader("Applicant and address")
-        answers["full_name"] = _text("Full name", "Alex Sample")
-        answers["street"] = _text("Street", "100 Example Street")
-        answers["city"] = _text("City", "Princeton")
-        answers["state"] = _text("State (two capital letters)", "NJ")
-        answers["zip_code"] = _text("ZIP code", "08540")
-        st.subheader("Coverage and claims")
-        answers["requested_dwelling_coverage"] = _text(
-            "Dwelling coverage requested", "350000"
-        )
-        answers["prior_claims_count_5yr"] = _text("Claims in the last five years", "0")
 
-    with occupancy:
-        st.subheader("Occupancy")
-        answers["occupancy_type"] = _choice(
-            "Occupancy", OccupancyType.OWNER_OCCUPIED_PRIMARY
-        )
-        answers["business_use"] = _choice("Business use", TriState.NO)
-        answers["vacant"] = _choice("Vacant", TriState.NO)
-        st.subheader("Property")
-        answers["year_built"] = _text("Year built", "2015")
-        answers["living_area_sqft"] = _text("Living area (square feet)", "1800")
-        answers["construction_type"] = _choice("Construction", ConstructionType.FRAME)
-        answers["roof_material"] = _choice(
-            "Roof material", RoofMaterial.ASPHALT_SHINGLE
-        )
-        answers["heating_system"] = _choice("Heating", HeatingSystem.CENTRAL_FURNACE)
-
-    with condition:
-        st.subheader("Condition")
-        answers["roof_replacement_year"] = _text(
-            "Year the roof was last replaced (blank: year built is used)", "2020"
-        )
-        answers["roof_condition"] = _choice("Roof condition", Condition.GOOD)
-        answers["electrical_condition"] = _choice(
-            "Electrical condition", Condition.GOOD
-        )
-        answers["plumbing_condition"] = _choice("Plumbing condition", Condition.GOOD)
-        answers["known_damage"] = _choice("Known damage", TriState.NO)
-        st.subheader("Safety")
-        answers["smoke_detectors"] = _choice("Smoke detectors", TriState.YES)
-        answers["swimming_pool"] = _choice("Swimming pool", TriState.NO)
-        st.subheader("Not on the form")
-        environmental_score = st.slider("Environmental hazard score", 0, 100, 0)
-        assessment_year = st.number_input("Assessment year", value=date.today().year)
-
-    submitted = st.form_submit_button("Run", type="primary")
-
-if submitted:
-    # Text that is not a whole number is passed on as typed, so the contract
-    # reports it together with every other problem.
-    for answer in WHOLE_NUMBER_ANSWERS:
-        typed = answers[answer]
-        if typed is not None and typed.replace(",", "").isdecimal():
-            answers[answer] = int(typed.replace(",", ""))
-
-    try:
-        application = NormalizedApplication(**answers)
-    except ValidationError as error:
-        st.error("The application contract rejected these answers:")
-        for problem in error.errors():
-            where = f"**{problem['loc'][0]}**: " if problem["loc"] else ""
-            st.write(f"- {where}{problem['msg']}")
-        st.stop()
-
+def _show_policy_results(
+    application: NormalizedApplication, environmental_score: int, assessment_year: int
+) -> None:
     completeness = check_completeness(application, rules)
     eligibility = check_eligibility(application, rules)
     score = score_risk(
@@ -196,3 +191,184 @@ if submitted:
                 "score": score.model_dump(mode="json"),
             }
         )
+
+
+def _form_tab() -> None:
+    st.caption(
+        "Fill in an application and run it through the policy engine. "
+        "Empty a box or pick unknown to see how a missing answer is handled. "
+        "This tab makes no model call."
+    )
+    answers: dict[str, Any] = {}
+
+    with st.form("application"):
+        applicant, occupancy, condition = st.columns(3)
+
+        with applicant:
+            st.subheader("Applicant and address")
+            answers["full_name"] = _text("Full name", "Alex Sample")
+            answers["street"] = _text("Street", "100 Example Street")
+            answers["city"] = _text("City", "Princeton")
+            answers["state"] = _text("State (two capital letters)", "NJ")
+            answers["zip_code"] = _text("ZIP code", "08540")
+            st.subheader("Coverage and claims")
+            answers["requested_dwelling_coverage"] = _text(
+                "Dwelling coverage requested", "350000"
+            )
+            answers["prior_claims_count_5yr"] = _text(
+                "Claims in the last five years", "0"
+            )
+
+        with occupancy:
+            st.subheader("Occupancy")
+            answers["occupancy_type"] = _choice(
+                "Occupancy", OccupancyType.OWNER_OCCUPIED_PRIMARY
+            )
+            answers["business_use"] = _choice("Business use", TriState.NO)
+            answers["vacant"] = _choice("Vacant", TriState.NO)
+            st.subheader("Property")
+            answers["year_built"] = _text("Year built", "2015")
+            answers["living_area_sqft"] = _text("Living area (square feet)", "1800")
+            answers["construction_type"] = _choice(
+                "Construction", ConstructionType.FRAME
+            )
+            answers["roof_material"] = _choice(
+                "Roof material", RoofMaterial.ASPHALT_SHINGLE
+            )
+            answers["heating_system"] = _choice(
+                "Heating", HeatingSystem.CENTRAL_FURNACE
+            )
+
+        with condition:
+            st.subheader("Condition")
+            answers["roof_replacement_year"] = _text(
+                "Year the roof was last replaced (blank: year built is used)", "2020"
+            )
+            answers["roof_condition"] = _choice("Roof condition", Condition.GOOD)
+            answers["electrical_condition"] = _choice(
+                "Electrical condition", Condition.GOOD
+            )
+            answers["plumbing_condition"] = _choice(
+                "Plumbing condition", Condition.GOOD
+            )
+            answers["known_damage"] = _choice("Known damage", TriState.NO)
+            st.subheader("Safety")
+            answers["smoke_detectors"] = _choice("Smoke detectors", TriState.YES)
+            answers["swimming_pool"] = _choice("Swimming pool", TriState.NO)
+            environmental_score, assessment_year = _policy_inputs("form")
+
+        submitted = st.form_submit_button("Run", type="primary")
+
+    if not submitted:
+        return
+
+    # Text that is not a whole number is passed on as typed, so the contract
+    # reports it together with every other problem.
+    for answer in WHOLE_NUMBER_ANSWERS:
+        typed = answers[answer]
+        if typed is not None and typed.replace(",", "").isdecimal():
+            answers[answer] = int(typed.replace(",", ""))
+
+    try:
+        application = NormalizedApplication(**answers)
+    except ValidationError as error:
+        st.error("The application contract rejected these answers:")
+        for problem in error.errors():
+            where = f"**{problem['loc'][0]}**: " if problem["loc"] else ""
+            st.write(f"- {where}{problem['msg']}")
+        return
+
+    _show_policy_results(application, environmental_score, assessment_year)
+
+
+def _free_text_tab() -> None:
+    st.caption(
+        "Type answers the way an applicant would. The intake agent asks the "
+        "model to turn them into the fixed shape, and plain code checks every "
+        "value. Each run is one paid model call."
+    )
+    st.info(
+        "A typed answer always wins. The notes are read only for a question "
+        "whose box is empty. The boxes never change: what the agent returned "
+        "is shown in a table under the Run button."
+    )
+    start = st.radio(
+        "Start from", [START_WITH_BOXES, START_WITH_NOTES], horizontal=True
+    )
+    notes_only = start == START_WITH_NOTES
+    # Each starting point keeps its own boxes, so switching does not mix them.
+    boxes = "notes_only" if notes_only else "boxes"
+    submitted_text: dict[str, str | None] = {}
+
+    with st.form("submission"):
+        columns = st.columns(3)
+        for position, question in enumerate(QUESTIONS):
+            with columns[position * len(columns) // len(QUESTIONS)]:
+                typed = st.text_input(
+                    question.replace("_", " "),
+                    value="" if notes_only else EXAMPLE_SUBMISSION[question],
+                    key=f"typed_{boxes}_{question}",
+                )
+                submitted_text[question] = typed if typed.strip() else None
+        notes = st.text_area(
+            "Notes",
+            value=NOTES_ONLY_EXAMPLE if notes_only else EXAMPLE_NOTES,
+            height=160,
+            key=f"typed_{boxes}_notes",
+        )
+        environmental_score, assessment_year = _policy_inputs("free_text")
+        submitted = st.form_submit_button(
+            "Run the intake agent (one paid model call)", type="primary"
+        )
+
+    if not submitted:
+        return
+
+    try:
+        model = anthropic_model_from_environment()
+    except RuntimeError as error:
+        st.error(f"{error} Start the playground with `--env-file .env`.")
+        return
+
+    raw_application = RawApplication(
+        **submitted_text, notes=notes if notes.strip() else None
+    )
+    try:
+        with st.spinner("Asking the model..."):
+            application = intake_agent(raw_application, model=model)
+    except ModelError as error:
+        st.error(f"The model gave no usable answer. {type(error).__name__}: {error}")
+        return
+
+    st.divider()
+    st.subheader("Intake agent")
+    st.table(
+        {
+            "Question": [question.replace("_", " ") for question in QUESTIONS],
+            "Submitted": [
+                _answer_shown(submitted_text[question]) for question in QUESTIONS
+            ],
+            "Normalized": [
+                _answer_shown(getattr(application, question)) for question in QUESTIONS
+            ],
+        }
+    )
+    if application.issues:
+        for issue in application.issues:
+            st.warning(f"**{issue.field}** ({_label(issue.code)}): {issue.message}")
+    else:
+        st.success("No issues.")
+
+    _show_policy_results(application, environmental_score, assessment_year)
+
+
+st.set_page_config(page_title="Underwriting playground", layout="wide")
+st.title("Underwriting playground")
+
+rules = load_rules(HO3_V1_PATH)
+
+form_tab, free_text_tab = st.tabs(["Form", "Free text (intake agent)"])
+with form_tab:
+    _form_tab()
+with free_text_tab:
+    _free_text_tab()
