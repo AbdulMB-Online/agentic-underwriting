@@ -83,3 +83,29 @@ eligibility:
     business_use: refer
     known_damage: refer
     missing_information: refer
+
+# Every question listed here must be answered. An unanswered one is reported,
+# and the case goes to an underwriter. The roof replacement year is not listed,
+# because a blank answer is allowed for it.
+required_answers:
+  - full_name
+  - street
+  - city
+  - state
+  - zip_code
+  - occupancy_type
+  - business_use
+  - vacant
+  - roof_condition
+  - electrical_condition
+  - plumbing_condition
+  - known_damage
+  - requested_dwelling_coverage
+  - prior_claims_count_5yr
+  - year_built
+  - living_area_sqft
+  - construction_type
+  - roof_material
+  - heating_system
+  - smoke_detectors
+  - swimming_pool

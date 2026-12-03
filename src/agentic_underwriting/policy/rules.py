@@ -6,9 +6,13 @@ from pathlib import Path
 from typing import Annotated, Any, Self
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from agentic_underwriting.contracts.application import StateCode, Text
+from agentic_underwriting.contracts.application import (
+    NormalizedApplication,
+    StateCode,
+    Text,
+)
 
 HO3_V1_PATH = Path(__file__).with_name("ho3_v1.yaml")
 
@@ -143,6 +147,20 @@ class PolicyRules(_RulesModel):
     total_weights: TotalWeights
     risk_bands: RiskBands
     eligibility: EligibilityRules
+    required_answers: tuple[str, ...]
+
+    @field_validator("required_answers")
+    @classmethod
+    def _required_answers_are_form_questions(
+        cls, questions: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        form_questions = set(NormalizedApplication.model_fields) - {"issues"}
+        unlisted = [name for name in questions if name not in form_questions]
+        if unlisted:
+            raise ValueError(f"not questions on the application form: {unlisted}")
+        if len(set(questions)) != len(questions):
+            raise ValueError("a required answer is listed more than once")
+        return questions
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
