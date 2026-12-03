@@ -86,3 +86,10 @@ If a model output fails validation, the case is referred to a human. It is never
 - Checkpoints hold progress, never business data. After a restart they are reconciled with the case record so a committed stage does not run twice.
 - Redis only speeds up lookups. If it is unavailable, the lookup goes to the source.
 
+## Memory rules
+
+- **One case per context.** An agent's input holds a single case. Nothing learned from one applicant is reused for another.
+- **Nothing carries forward informally.** The typed results in the case record are the only link between agents.
+- **Evidence keeps its source.** Declared values and found values are stored separately. A conflict is recorded as a discrepancy and never overwritten.
+- **Missing is not zero.** Unknown, unavailable and conflicting are distinct states, and none of them is treated as low risk.
+- **Results, not private reasoning.** The record holds structured results, evidence references and the written rationale.
