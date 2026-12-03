@@ -45,28 +45,24 @@ def building_age_score(
     return _age_band_score(assessment_year - year_built, rules.building_age)
 
 
-def known_damage_score(known_damage: TriState, rules: ScoringRules) -> int | None:
-    if known_damage is TriState.YES:
-        return rules.known_damage_score
-    if known_damage is TriState.NO:
-        return 0
+def _yes_no_score(answer: TriState, *, yes: int, no: int) -> int | None:
+    if answer is TriState.YES:
+        return yes
+    if answer is TriState.NO:
+        return no
     return None
+
+
+def known_damage_score(known_damage: TriState, rules: ScoringRules) -> int | None:
+    return _yes_no_score(known_damage, yes=rules.known_damage_score, no=0)
 
 
 def smoke_detector_score(smoke_detectors: TriState, rules: ScoringRules) -> int | None:
-    if smoke_detectors is TriState.YES:
-        return 0
-    if smoke_detectors is TriState.NO:
-        return rules.no_smoke_detectors_score
-    return None
+    return _yes_no_score(smoke_detectors, yes=0, no=rules.no_smoke_detectors_score)
 
 
 def swimming_pool_score(swimming_pool: TriState, rules: ScoringRules) -> int | None:
-    if swimming_pool is TriState.YES:
-        return rules.swimming_pool_score
-    if swimming_pool is TriState.NO:
-        return 0
-    return None
+    return _yes_no_score(swimming_pool, yes=rules.swimming_pool_score, no=0)
 
 
 def claims_score(prior_claims_count: int | None, rules: ScoringRules) -> int | None:
@@ -74,6 +70,16 @@ def claims_score(prior_claims_count: int | None, rules: ScoringRules) -> int | N
         return None
     scores = rules.prior_claims_scores
     return scores[min(prior_claims_count, len(scores) - 1)]
+
+
+def _weighted_mix(*weighted_parts: tuple[float | None, int]) -> float | None:
+    """Mix (score, percent weight) pairs. One missing score means no result."""
+    weighted_sum: float = 0
+    for score, weight in weighted_parts:
+        if score is None:
+            return None
+        weighted_sum += score * weight
+    return weighted_sum / 100
 
 
 def structural_score(
@@ -86,19 +92,13 @@ def structural_score(
     rules: ScoringRules,
 ) -> float | None:
     weights = rules.structural_weights
-    weighted_parts = (
+    return _weighted_mix(
         (roof, weights.roof),
         (electrical, weights.electrical),
         (plumbing, weights.plumbing),
         (building_age, weights.building_age),
         (known_damage, weights.known_damage),
     )
-    weighted_sum = 0
-    for score, weight in weighted_parts:
-        if score is None:
-            return None
-        weighted_sum += score * weight
-    return weighted_sum / 100
 
 
 def safety_score(
@@ -108,13 +108,7 @@ def safety_score(
     rules: ScoringRules,
 ) -> float | None:
     weights = rules.safety_weights
-    weighted_parts = (
+    return _weighted_mix(
         (smoke_detectors, weights.smoke_detectors),
         (swimming_pool, weights.swimming_pool),
     )
-    weighted_sum = 0
-    for score, weight in weighted_parts:
-        if score is None:
-            return None
-        weighted_sum += score * weight
-    return weighted_sum / 100
