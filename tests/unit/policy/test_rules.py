@@ -240,7 +240,9 @@ def _approved_ho3_v1_rules() -> dict[str, Any]:
             "highest": "very_high",
         },
         "eligibility": {
-            "supported_states": ["CA", "CO", "FL", "IL", "LA", "NJ", "NY", "OK", "TX", "VA"],
+            "supported_states": [
+                "CA", "CO", "FL", "IL", "LA", "NJ", "NY", "OK", "TX", "VA",
+            ],
             "outcomes": {
                 "unsupported_state": "refer",
                 "not_owner_occupied": "refer",

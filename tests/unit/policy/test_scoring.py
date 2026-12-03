@@ -1,7 +1,7 @@
 import pytest
 
 from agentic_underwriting.contracts.application import Condition, TriState
-from agentic_underwriting.policy.rules import RiskBand, PolicyRules
+from agentic_underwriting.policy.rules import RiskBand
 from agentic_underwriting.policy.scoring import (
     RiskScore,
     building_age_score,
@@ -20,65 +20,7 @@ from agentic_underwriting.policy.scoring import (
 )
 
 ASSESSMENT_YEAR = 2026
-RULES = PolicyRules.model_validate(
-    {
-        "version": "test_rules",
-        "condition_scores": {"good": 0, "fair": 50, "poor": 100},
-        "roof_age": {
-            "bands": [
-                {"up_to_years": 10, "score": 0},
-                {"up_to_years": 20, "score": 40},
-                {"up_to_years": 30, "score": 70},
-            ],
-            "older_score": 100,
-        },
-        "building_age": {
-            "bands": [
-                {"up_to_years": 19, "score": 0},
-                {"up_to_years": 49, "score": 30},
-                {"up_to_years": 79, "score": 60},
-            ],
-            "older_score": 100,
-        },
-        "known_damage_score": 100,
-        "prior_claims_scores": [0, 40, 70, 100],
-        "no_smoke_detectors_score": 100,
-        "swimming_pool_score": 50,
-        "safety_weights": {"smoke_detectors": 40, "swimming_pool": 60},
-        "total_weights": {
-            "structural": 40,
-            "environmental": 30,
-            "claims": 20,
-            "safety": 10,
-        },
-        "risk_bands": {
-            "bands": [
-                {"below": 35, "band": "low"},
-                {"below": 60, "band": "moderate"},
-                {"below": 80, "band": "high"},
-            ],
-            "highest": "very_high",
-        },
-        "eligibility": {
-            "supported_states": ["CA", "CO", "FL", "IL", "LA", "NJ", "NY", "OK", "TX", "VA"],
-            "outcomes": {
-                "unsupported_state": "refer",
-                "not_owner_occupied": "deny",
-                "vacant": "deny",
-                "business_use": "refer",
-                "known_damage": "refer",
-                "missing_information": "refer",
-            },
-        },
-        "structural_weights": {
-            "roof": 35,
-            "electrical": 15,
-            "plumbing": 15,
-            "building_age": 15,
-            "known_damage": 20,
-        },
-    }
-)
+
 
 
 def _structural_parts(**overrides: int | None) -> dict[str, int | None]:
@@ -107,26 +49,26 @@ def _total_parts(**overrides: float | None) -> dict[str, float | None]:
     return {**parts, **overrides}
 
 
-def test_condition_score_good_scores_zero():
-    score = condition_score(Condition.GOOD, RULES)
+def test_condition_score_good_scores_zero(rules):
+    score = condition_score(Condition.GOOD, rules)
 
     assert score == 0
 
 
-def test_condition_score_fair_scores_fifty():
-    score = condition_score(Condition.FAIR, RULES)
+def test_condition_score_fair_scores_fifty(rules):
+    score = condition_score(Condition.FAIR, rules)
 
     assert score == 50
 
 
-def test_condition_score_poor_scores_hundred():
-    score = condition_score(Condition.POOR, RULES)
+def test_condition_score_poor_scores_hundred(rules):
+    score = condition_score(Condition.POOR, rules)
 
     assert score == 100
 
 
-def test_condition_score_unknown_gives_no_score():
-    score = condition_score(Condition.UNKNOWN, RULES)
+def test_condition_score_unknown_gives_no_score(rules):
+    score = condition_score(Condition.UNKNOWN, rules)
 
     assert score is None
 
@@ -144,68 +86,68 @@ def test_condition_score_unknown_gives_no_score():
         "thirty_one_years",
     ],
 )
-def test_roof_age_score_age_scores_by_band(age_years, expected):
-    score = roof_age_score(age_years, RULES)
+def test_roof_age_score_age_scores_by_band(rules, age_years, expected):
+    score = roof_age_score(age_years, rules)
 
     assert score == expected
 
 
-def test_roof_age_score_negative_age_gives_no_score():
-    score = roof_age_score(-1, RULES)
+def test_roof_age_score_negative_age_gives_no_score(rules):
+    score = roof_age_score(-1, rules)
 
     assert score is None
 
 
-def test_roof_score_old_roof_in_good_condition_scores_by_age():
+def test_roof_score_old_roof_in_good_condition_scores_by_age(rules):
     score = roof_score(
         roof_replacement_year=2000,
         roof_condition=Condition.GOOD,
         assessment_year=ASSESSMENT_YEAR,
-        rules=RULES,
+        rules=rules,
     )
 
     assert score == 70
 
 
-def test_roof_score_new_roof_in_poor_condition_scores_by_condition():
+def test_roof_score_new_roof_in_poor_condition_scores_by_condition(rules):
     score = roof_score(
         roof_replacement_year=2020,
         roof_condition=Condition.POOR,
         assessment_year=ASSESSMENT_YEAR,
-        rules=RULES,
+        rules=rules,
     )
 
     assert score == 100
 
 
-def test_roof_score_unknown_condition_gives_no_score():
+def test_roof_score_unknown_condition_gives_no_score(rules):
     score = roof_score(
         roof_replacement_year=2020,
         roof_condition=Condition.UNKNOWN,
         assessment_year=ASSESSMENT_YEAR,
-        rules=RULES,
+        rules=rules,
     )
 
     assert score is None
 
 
-def test_roof_score_missing_roof_year_gives_no_score():
+def test_roof_score_missing_roof_year_gives_no_score(rules):
     score = roof_score(
         roof_replacement_year=None,
         roof_condition=Condition.GOOD,
         assessment_year=ASSESSMENT_YEAR,
-        rules=RULES,
+        rules=rules,
     )
 
     assert score is None
 
 
-def test_roof_score_future_roof_year_gives_no_score():
+def test_roof_score_future_roof_year_gives_no_score(rules):
     score = roof_score(
         roof_replacement_year=2030,
         roof_condition=Condition.GOOD,
         assessment_year=ASSESSMENT_YEAR,
-        rules=RULES,
+        rules=rules,
     )
 
     assert score is None
@@ -224,56 +166,56 @@ def test_roof_score_future_roof_year_gives_no_score():
         "eighty_years",
     ],
 )
-def test_building_age_score_age_scores_by_band(age_years, expected):
+def test_building_age_score_age_scores_by_band(rules, age_years, expected):
     year_built = ASSESSMENT_YEAR - age_years
 
     score = building_age_score(
-        year_built=year_built, assessment_year=ASSESSMENT_YEAR, rules=RULES
+        year_built=year_built, assessment_year=ASSESSMENT_YEAR, rules=rules
     )
 
     assert score == expected
 
 
-def test_building_age_score_future_year_built_gives_no_score():
+def test_building_age_score_future_year_built_gives_no_score(rules):
     score = building_age_score(
-        year_built=2030, assessment_year=ASSESSMENT_YEAR, rules=RULES
+        year_built=2030, assessment_year=ASSESSMENT_YEAR, rules=rules
     )
 
     assert score is None
 
 
-def test_building_age_score_missing_year_built_gives_no_score():
+def test_building_age_score_missing_year_built_gives_no_score(rules):
     score = building_age_score(
-        year_built=None, assessment_year=ASSESSMENT_YEAR, rules=RULES
+        year_built=None, assessment_year=ASSESSMENT_YEAR, rules=rules
     )
 
     assert score is None
 
 
-def test_known_damage_score_no_damage_scores_zero():
-    score = known_damage_score(TriState.NO, RULES)
+def test_known_damage_score_no_damage_scores_zero(rules):
+    score = known_damage_score(TriState.NO, rules)
 
     assert score == 0
 
 
-def test_known_damage_score_damage_scores_hundred():
-    score = known_damage_score(TriState.YES, RULES)
+def test_known_damage_score_damage_scores_hundred(rules):
+    score = known_damage_score(TriState.YES, rules)
 
     assert score == 100
 
 
-def test_known_damage_score_unknown_gives_no_score():
-    score = known_damage_score(TriState.UNKNOWN, RULES)
+def test_known_damage_score_unknown_gives_no_score(rules):
+    score = known_damage_score(TriState.UNKNOWN, rules)
 
     assert score is None
 
 
-def test_structural_score_every_part_at_worst_scores_hundred():
+def test_structural_score_every_part_at_worst_scores_hundred(rules):
     parts = _structural_parts(
         roof=100, electrical=100, plumbing=100, building_age=100, known_damage=100
     )
 
-    score = structural_score(**parts, rules=RULES)
+    score = structural_score(**parts, rules=rules)
 
     assert score == 100
 
@@ -288,18 +230,18 @@ def test_structural_score_every_part_at_worst_scores_hundred():
         ("known_damage", 20),
     ],
 )
-def test_structural_score_single_part_at_worst_scores_its_weight(part, weight):
+def test_structural_score_single_part_at_worst_scores_its_weight(rules, part, weight):
     parts = _structural_parts(**{part: 100})
 
-    score = structural_score(**parts, rules=RULES)
+    score = structural_score(**parts, rules=rules)
 
     assert score == weight
 
 
-def test_structural_score_mixed_parts_keeps_the_decimal():
+def test_structural_score_mixed_parts_keeps_the_decimal(rules):
     parts = _structural_parts(roof=70, electrical=50, building_age=30)
 
-    score = structural_score(**parts, rules=RULES)
+    score = structural_score(**parts, rules=rules)
 
     assert score == 36.5
 
@@ -307,10 +249,10 @@ def test_structural_score_mixed_parts_keeps_the_decimal():
 @pytest.mark.parametrize(
     "part", ["roof", "electrical", "plumbing", "building_age", "known_damage"]
 )
-def test_structural_score_part_without_score_gives_no_score(part):
+def test_structural_score_part_without_score_gives_no_score(rules, part):
     parts = _structural_parts(**{part: None})
 
-    score = structural_score(**parts, rules=RULES)
+    score = structural_score(**parts, rules=rules)
 
     assert score is None
 
@@ -320,64 +262,66 @@ def test_structural_score_part_without_score_gives_no_score(part):
     [(0, 0), (1, 40), (2, 70), (3, 100), (4, 100)],
     ids=["no_claims", "one_claim", "two_claims", "three_claims", "four_claims"],
 )
-def test_claims_score_count_scores_by_number_of_claims(prior_claims_count, expected):
-    score = claims_score(prior_claims_count, RULES)
+def test_claims_score_count_scores_by_number_of_claims(
+    rules, prior_claims_count, expected
+):
+    score = claims_score(prior_claims_count, rules)
 
     assert score == expected
 
 
-def test_claims_score_missing_count_gives_no_score():
-    score = claims_score(None, RULES)
+def test_claims_score_missing_count_gives_no_score(rules):
+    score = claims_score(None, rules)
 
     assert score is None
 
 
-def test_claims_score_negative_count_gives_no_score():
-    score = claims_score(-1, RULES)
+def test_claims_score_negative_count_gives_no_score(rules):
+    score = claims_score(-1, rules)
 
     assert score is None
 
 
-def test_smoke_detector_score_detectors_present_scores_zero():
-    score = smoke_detector_score(TriState.YES, RULES)
+def test_smoke_detector_score_detectors_present_scores_zero(rules):
+    score = smoke_detector_score(TriState.YES, rules)
 
     assert score == 0
 
 
-def test_smoke_detector_score_no_detectors_scores_hundred():
-    score = smoke_detector_score(TriState.NO, RULES)
+def test_smoke_detector_score_no_detectors_scores_hundred(rules):
+    score = smoke_detector_score(TriState.NO, rules)
 
     assert score == 100
 
 
-def test_smoke_detector_score_unknown_gives_no_score():
-    score = smoke_detector_score(TriState.UNKNOWN, RULES)
+def test_smoke_detector_score_unknown_gives_no_score(rules):
+    score = smoke_detector_score(TriState.UNKNOWN, rules)
 
     assert score is None
 
 
-def test_swimming_pool_score_no_pool_scores_zero():
-    score = swimming_pool_score(TriState.NO, RULES)
+def test_swimming_pool_score_no_pool_scores_zero(rules):
+    score = swimming_pool_score(TriState.NO, rules)
 
     assert score == 0
 
 
-def test_swimming_pool_score_pool_scores_fifty():
-    score = swimming_pool_score(TriState.YES, RULES)
+def test_swimming_pool_score_pool_scores_fifty(rules):
+    score = swimming_pool_score(TriState.YES, rules)
 
     assert score == 50
 
 
-def test_swimming_pool_score_unknown_gives_no_score():
-    score = swimming_pool_score(TriState.UNKNOWN, RULES)
+def test_swimming_pool_score_unknown_gives_no_score(rules):
+    score = swimming_pool_score(TriState.UNKNOWN, rules)
 
     assert score is None
 
 
-def test_safety_score_every_part_at_worst_scores_hundred():
+def test_safety_score_every_part_at_worst_scores_hundred(rules):
     parts = _safety_parts(smoke_detectors=100, swimming_pool=100)
 
-    score = safety_score(**parts, rules=RULES)
+    score = safety_score(**parts, rules=rules)
 
     assert score == 100
 
@@ -385,35 +329,35 @@ def test_safety_score_every_part_at_worst_scores_hundred():
 @pytest.mark.parametrize(
     ("part", "weight"), [("smoke_detectors", 40), ("swimming_pool", 60)]
 )
-def test_safety_score_single_part_at_worst_scores_its_weight(part, weight):
+def test_safety_score_single_part_at_worst_scores_its_weight(rules, part, weight):
     parts = _safety_parts(**{part: 100})
 
-    score = safety_score(**parts, rules=RULES)
+    score = safety_score(**parts, rules=rules)
 
     assert score == weight
 
 
-def test_safety_score_no_detectors_and_a_pool_scores_seventy():
+def test_safety_score_no_detectors_and_a_pool_scores_seventy(rules):
     parts = _safety_parts(smoke_detectors=100, swimming_pool=50)
 
-    score = safety_score(**parts, rules=RULES)
+    score = safety_score(**parts, rules=rules)
 
     assert score == 70
 
 
 @pytest.mark.parametrize("part", ["smoke_detectors", "swimming_pool"])
-def test_safety_score_part_without_score_gives_no_score(part):
+def test_safety_score_part_without_score_gives_no_score(rules, part):
     parts = _safety_parts(**{part: None})
 
-    score = safety_score(**parts, rules=RULES)
+    score = safety_score(**parts, rules=rules)
 
     assert score is None
 
 
-def test_total_score_every_category_at_worst_scores_hundred():
+def test_total_score_every_category_at_worst_scores_hundred(rules):
     parts = _total_parts(structural=100, environmental=100, claims=100, safety=100)
 
-    score = total_score(**parts, rules=RULES)
+    score = total_score(**parts, rules=rules)
 
     assert score == 100
 
@@ -422,10 +366,12 @@ def test_total_score_every_category_at_worst_scores_hundred():
     ("category", "weight"),
     [("structural", 40), ("environmental", 30), ("claims", 20), ("safety", 10)],
 )
-def test_total_score_single_category_at_worst_scores_its_weight(category, weight):
+def test_total_score_single_category_at_worst_scores_its_weight(
+    rules, category, weight
+):
     parts = _total_parts(**{category: 100})
 
-    score = total_score(**parts, rules=RULES)
+    score = total_score(**parts, rules=rules)
 
     assert score == weight
 
@@ -433,10 +379,10 @@ def test_total_score_single_category_at_worst_scores_its_weight(category, weight
 @pytest.mark.parametrize(
     "category", ["structural", "environmental", "claims", "safety"]
 )
-def test_total_score_category_without_score_gives_no_score(category):
+def test_total_score_category_without_score_gives_no_score(rules, category):
     parts = _total_parts(**{category: None})
 
-    score = total_score(**parts, rules=RULES)
+    score = total_score(**parts, rules=rules)
 
     assert score is None
 
@@ -464,26 +410,26 @@ def test_total_score_category_without_score_gives_no_score(category):
         "one_hundred",
     ],
 )
-def test_risk_band_total_falls_in_its_band(total, expected):
-    band = risk_band(total, RULES)
+def test_risk_band_total_falls_in_its_band(rules, total, expected):
+    band = risk_band(total, rules)
 
     assert band is expected
 
 
-def test_score_risk_lowest_risk_application_totals_zero(make_application):
+def test_score_risk_lowest_risk_application_totals_zero(rules, make_application):
     application = make_application()
 
     result = score_risk(
         application,
         environmental_score=0,
         assessment_year=ASSESSMENT_YEAR,
-        rules=RULES,
+        rules=rules,
     )
 
     assert result.total == 0
 
 
-def test_score_risk_mixed_application_reports_every_score(make_application):
+def test_score_risk_mixed_application_reports_every_score(rules, make_application):
     application = make_application(
         roof_replacement_year=2000,
         electrical_condition=Condition.FAIR,
@@ -496,7 +442,7 @@ def test_score_risk_mixed_application_reports_every_score(make_application):
         application,
         environmental_score=50,
         assessment_year=ASSESSMENT_YEAR,
-        rules=RULES,
+        rules=rules,
     )
 
     assert result == RiskScore(
@@ -537,7 +483,7 @@ def test_score_risk_mixed_application_reports_every_score(make_application):
     ],
 )
 def test_score_risk_single_risky_answer_adds_its_share_to_the_total(
-    make_application, field, value, expected_total
+    rules, make_application, field, value, expected_total
 ):
     application = make_application(**{field: value})
 
@@ -545,20 +491,22 @@ def test_score_risk_single_risky_answer_adds_its_share_to_the_total(
         application,
         environmental_score=0,
         assessment_year=ASSESSMENT_YEAR,
-        rules=RULES,
+        rules=rules,
     )
 
     assert result.total == expected_total
 
 
-def test_score_risk_environmental_score_adds_its_share_to_the_total(make_application):
+def test_score_risk_environmental_score_adds_its_share_to_the_total(
+    rules, make_application
+):
     application = make_application()
 
     result = score_risk(
         application,
         environmental_score=100,
         assessment_year=ASSESSMENT_YEAR,
-        rules=RULES,
+        rules=rules,
     )
 
     assert result.total == 30
@@ -590,7 +538,7 @@ def test_score_risk_environmental_score_adds_its_share_to_the_total(make_applica
     ],
 )
 def test_score_risk_missing_fact_names_the_unscored_part(
-    make_application, field, value, part
+    rules, make_application, field, value, part
 ):
     application = make_application(**{field: value})
 
@@ -598,13 +546,15 @@ def test_score_risk_missing_fact_names_the_unscored_part(
         application,
         environmental_score=0,
         assessment_year=ASSESSMENT_YEAR,
-        rules=RULES,
+        rules=rules,
     )
 
     assert result.unscored == (part,)
 
 
-def test_score_risk_several_missing_facts_names_every_unscored_part(make_application):
+def test_score_risk_several_missing_facts_names_every_unscored_part(
+    rules, make_application
+):
     application = make_application(
         roof_replacement_year=None, prior_claims_count_5yr=None
     )
@@ -613,39 +563,41 @@ def test_score_risk_several_missing_facts_names_every_unscored_part(make_applica
         application,
         environmental_score=0,
         assessment_year=ASSESSMENT_YEAR,
-        rules=RULES,
+        rules=rules,
     )
 
     assert result.unscored == ("roof", "claims")
 
 
-def test_score_risk_missing_fact_gives_no_total(make_application):
+def test_score_risk_missing_fact_gives_no_total(rules, make_application):
     application = make_application(roof_replacement_year=None)
 
     result = score_risk(
         application,
         environmental_score=0,
         assessment_year=ASSESSMENT_YEAR,
-        rules=RULES,
+        rules=rules,
     )
 
     assert result.total is None
 
 
-def test_score_risk_missing_fact_gives_no_band(make_application):
+def test_score_risk_missing_fact_gives_no_band(rules, make_application):
     application = make_application(roof_replacement_year=None)
 
     result = score_risk(
         application,
         environmental_score=0,
         assessment_year=ASSESSMENT_YEAR,
-        rules=RULES,
+        rules=rules,
     )
 
     assert result.band is None
 
 
-def test_score_risk_missing_fact_still_reports_the_scored_categories(make_application):
+def test_score_risk_missing_fact_still_reports_the_scored_categories(
+    rules, make_application
+):
     application = make_application(
         roof_replacement_year=None, prior_claims_count_5yr=1
     )
@@ -654,7 +606,7 @@ def test_score_risk_missing_fact_still_reports_the_scored_categories(make_applic
         application,
         environmental_score=0,
         assessment_year=ASSESSMENT_YEAR,
-        rules=RULES,
+        rules=rules,
     )
 
     assert result.claims == 40
@@ -664,7 +616,7 @@ def test_score_risk_missing_fact_still_reports_the_scored_categories(make_applic
     "environmental_score", [None, -1, 101], ids=["missing", "below_0", "above_100"]
 )
 def test_score_risk_unusable_environmental_score_is_named_as_unscored(
-    make_application, environmental_score
+    rules, make_application, environmental_score
 ):
     application = make_application()
 
@@ -672,7 +624,7 @@ def test_score_risk_unusable_environmental_score_is_named_as_unscored(
         application,
         environmental_score=environmental_score,
         assessment_year=ASSESSMENT_YEAR,
-        rules=RULES,
+        rules=rules,
     )
 
     assert result.unscored == ("environmental",)
