@@ -1,7 +1,32 @@
 """Risk scoring. Same facts and same rules in, same score out."""
 
-from agentic_underwriting.contracts.application import Condition, TriState
+from pydantic import BaseModel, ConfigDict
+
+from agentic_underwriting.contracts.application import (
+    Condition,
+    NormalizedApplication,
+    TriState,
+)
 from agentic_underwriting.policy.rules import AgeBands, RiskBand, ScoringRules
+
+
+class RiskScore(BaseModel):
+    """The scores for one application under one version of the rules.
+
+    A score that could not be worked out is None, and unscored names the
+    parts behind it. The total and band need every part.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    rules_version: str
+    total: float | None
+    band: RiskBand | None
+    structural: float | None
+    environmental: float | None
+    claims: float | None
+    safety: float | None
+    unscored: tuple[str, ...]
 
 
 def condition_score(condition: Condition, rules: ScoringRules) -> int | None:
@@ -136,3 +161,74 @@ def risk_band(total: float, rules: ScoringRules) -> RiskBand:
         if total < limit.below:
             return limit.band
     return rules.risk_bands.highest
+
+
+def score_risk(
+    application: NormalizedApplication,
+    *,
+    environmental_score: float | None,
+    assessment_year: int,
+    rules: ScoringRules,
+) -> RiskScore:
+    roof = roof_score(
+        roof_replacement_year=application.roof_replacement_year,
+        roof_condition=application.roof_condition,
+        assessment_year=assessment_year,
+        rules=rules,
+    )
+    electrical = condition_score(application.electrical_condition, rules)
+    plumbing = condition_score(application.plumbing_condition, rules)
+    building_age = building_age_score(
+        year_built=application.year_built,
+        assessment_year=assessment_year,
+        rules=rules,
+    )
+    known_damage = known_damage_score(application.known_damage, rules)
+    environmental = (
+        environmental_score
+        if environmental_score is not None and 0 <= environmental_score <= 100
+        else None
+    )
+    claims = claims_score(application.prior_claims_count_5yr, rules)
+    smoke_detectors = smoke_detector_score(application.smoke_detectors, rules)
+    swimming_pool = swimming_pool_score(application.swimming_pool, rules)
+
+    structural = structural_score(
+        roof=roof,
+        electrical=electrical,
+        plumbing=plumbing,
+        building_age=building_age,
+        known_damage=known_damage,
+        rules=rules,
+    )
+    safety = safety_score(
+        smoke_detectors=smoke_detectors, swimming_pool=swimming_pool, rules=rules
+    )
+    total = total_score(
+        structural=structural,
+        environmental=environmental,
+        claims=claims,
+        safety=safety,
+        rules=rules,
+    )
+    parts = {
+        "roof": roof,
+        "electrical": electrical,
+        "plumbing": plumbing,
+        "building_age": building_age,
+        "known_damage": known_damage,
+        "environmental": environmental,
+        "claims": claims,
+        "smoke_detectors": smoke_detectors,
+        "swimming_pool": swimming_pool,
+    }
+    return RiskScore(
+        rules_version=rules.version,
+        total=total,
+        band=None if total is None else risk_band(total, rules),
+        structural=structural,
+        environmental=environmental,
+        claims=claims,
+        safety=safety,
+        unscored=tuple(name for name, score in parts.items() if score is None),
+    )
