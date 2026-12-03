@@ -53,6 +53,22 @@ def known_damage_score(known_damage: TriState, rules: ScoringRules) -> int | Non
     return None
 
 
+def smoke_detector_score(smoke_detectors: TriState, rules: ScoringRules) -> int | None:
+    if smoke_detectors is TriState.YES:
+        return 0
+    if smoke_detectors is TriState.NO:
+        return rules.no_smoke_detectors_score
+    return None
+
+
+def swimming_pool_score(swimming_pool: TriState, rules: ScoringRules) -> int | None:
+    if swimming_pool is TriState.YES:
+        return rules.swimming_pool_score
+    if swimming_pool is TriState.NO:
+        return 0
+    return None
+
+
 def claims_score(prior_claims_count: int | None, rules: ScoringRules) -> int | None:
     if prior_claims_count is None or prior_claims_count < 0:
         return None
@@ -76,6 +92,25 @@ def structural_score(
         (plumbing, weights.plumbing),
         (building_age, weights.building_age),
         (known_damage, weights.known_damage),
+    )
+    weighted_sum = 0
+    for score, weight in weighted_parts:
+        if score is None:
+            return None
+        weighted_sum += score * weight
+    return weighted_sum / 100
+
+
+def safety_score(
+    *,
+    smoke_detectors: int | None,
+    swimming_pool: int | None,
+    rules: ScoringRules,
+) -> float | None:
+    weights = rules.safety_weights
+    weighted_parts = (
+        (smoke_detectors, weights.smoke_detectors),
+        (swimming_pool, weights.swimming_pool),
     )
     weighted_sum = 0
     for score, weight in weighted_parts:

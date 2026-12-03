@@ -38,25 +38,28 @@ class AgeBands(_RulesModel):
         return self
 
 
-class StructuralWeights(_RulesModel):
+class _Weights(_RulesModel):
+    """Percent weights for one score. They must add up to 100."""
+
+    @model_validator(mode="after")
+    def _weights_add_up_to_100(self) -> Self:
+        total = sum(self.model_dump().values())
+        if total != 100:
+            raise ValueError(f"weights add up to {total}, not 100")
+        return self
+
+
+class StructuralWeights(_Weights):
     roof: Weight
     electrical: Weight
     plumbing: Weight
     building_age: Weight
     known_damage: Weight
 
-    @model_validator(mode="after")
-    def _weights_add_up_to_100(self) -> Self:
-        total = (
-            self.roof
-            + self.electrical
-            + self.plumbing
-            + self.building_age
-            + self.known_damage
-        )
-        if total != 100:
-            raise ValueError(f"structural weights add up to {total}, not 100")
-        return self
+
+class SafetyWeights(_Weights):
+    smoke_detectors: Weight
+    swimming_pool: Weight
 
 
 class ScoringRules(_RulesModel):
@@ -69,6 +72,9 @@ class ScoringRules(_RulesModel):
     known_damage_score: Score
     prior_claims_scores: Annotated[tuple[Score, ...], Field(min_length=1)]
     structural_weights: StructuralWeights
+    no_smoke_detectors_score: Score
+    swimming_pool_score: Score
+    safety_weights: SafetyWeights
 
     @field_validator("condition_scores")
     @classmethod

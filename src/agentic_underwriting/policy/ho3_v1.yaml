@@ -38,3 +38,14 @@ structural_weights:
   plumbing: 15
   building_age: 15
   known_damage: 20
+
+# Score when the home has no smoke detectors. Having them scores 0.
+no_smoke_detectors_score: 100
+
+# Score when the home has a swimming pool. No pool scores 0.
+swimming_pool_score: 50
+
+# Percent weights. They must add up to 100.
+safety_weights:
+  smoke_detectors: 40
+  swimming_pool: 60
