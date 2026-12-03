@@ -9,7 +9,10 @@ from agentic_underwriting.policy.scoring import (
     known_damage_score,
     roof_age_score,
     roof_score,
+    safety_score,
+    smoke_detector_score,
     structural_score,
+    swimming_pool_score,
 )
 
 ASSESSMENT_YEAR = 2026
@@ -35,6 +38,9 @@ RULES = ScoringRules.model_validate(
         },
         "known_damage_score": 100,
         "prior_claims_scores": [0, 40, 70, 100],
+        "no_smoke_detectors_score": 100,
+        "swimming_pool_score": 50,
+        "safety_weights": {"smoke_detectors": 40, "swimming_pool": 60},
         "structural_weights": {
             "roof": 35,
             "electrical": 15,
@@ -54,6 +60,11 @@ def _structural_parts(**overrides: int | None) -> dict[str, int | None]:
         "building_age": 0,
         "known_damage": 0,
     }
+    return {**parts, **overrides}
+
+
+def _safety_parts(**overrides: int | None) -> dict[str, int | None]:
+    parts: dict[str, int | None] = {"smoke_detectors": 0, "swimming_pool": 0}
     return {**parts, **overrides}
 
 
@@ -284,5 +295,77 @@ def test_claims_score_missing_count_gives_no_score():
 
 def test_claims_score_negative_count_gives_no_score():
     score = claims_score(-1, RULES)
+
+    assert score is None
+
+
+def test_smoke_detector_score_detectors_present_scores_zero():
+    score = smoke_detector_score(TriState.YES, RULES)
+
+    assert score == 0
+
+
+def test_smoke_detector_score_no_detectors_scores_hundred():
+    score = smoke_detector_score(TriState.NO, RULES)
+
+    assert score == 100
+
+
+def test_smoke_detector_score_unknown_gives_no_score():
+    score = smoke_detector_score(TriState.UNKNOWN, RULES)
+
+    assert score is None
+
+
+def test_swimming_pool_score_no_pool_scores_zero():
+    score = swimming_pool_score(TriState.NO, RULES)
+
+    assert score == 0
+
+
+def test_swimming_pool_score_pool_scores_fifty():
+    score = swimming_pool_score(TriState.YES, RULES)
+
+    assert score == 50
+
+
+def test_swimming_pool_score_unknown_gives_no_score():
+    score = swimming_pool_score(TriState.UNKNOWN, RULES)
+
+    assert score is None
+
+
+def test_safety_score_every_part_at_worst_scores_hundred():
+    parts = _safety_parts(smoke_detectors=100, swimming_pool=100)
+
+    score = safety_score(**parts, rules=RULES)
+
+    assert score == 100
+
+
+@pytest.mark.parametrize(
+    ("part", "weight"), [("smoke_detectors", 40), ("swimming_pool", 60)]
+)
+def test_safety_score_single_part_at_worst_scores_its_weight(part, weight):
+    parts = _safety_parts(**{part: 100})
+
+    score = safety_score(**parts, rules=RULES)
+
+    assert score == weight
+
+
+def test_safety_score_no_detectors_and_a_pool_scores_seventy():
+    parts = _safety_parts(smoke_detectors=100, swimming_pool=50)
+
+    score = safety_score(**parts, rules=RULES)
+
+    assert score == 70
+
+
+@pytest.mark.parametrize("part", ["smoke_detectors", "swimming_pool"])
+def test_safety_score_part_without_score_gives_no_score(part):
+    parts = _safety_parts(**{part: None})
+
+    score = safety_score(**parts, rules=RULES)
 
     assert score is None
