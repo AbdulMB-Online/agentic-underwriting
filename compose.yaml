@@ -1,8 +1,10 @@
 # Local services for development.
 #
-#   docker compose up -d      start PostgreSQL in the background
-#   docker compose down       stop it (the data is kept)
-#   docker compose down -v    stop it and delete the data
+#   docker compose up -d      start PostgreSQL and Phoenix in the background
+#   docker compose down       stop them (the data is kept)
+#   docker compose down -v    stop them and delete the data
+#
+# Phoenix shows the traces of each run at http://localhost:6006
 #
 # The user name and password below are for this local container only. They
 # protect nothing else and are not secrets.
@@ -28,8 +30,25 @@ services:
       timeout: 3s
       retries: 15
 
+  phoenix:
+    image: arizephoenix/phoenix:version-22.1.0
+    environment:
+      # Where Phoenix keeps the traces it receives.
+      PHOENIX_WORKING_DIR: /mnt/data
+      # No sign-in: this Phoenix holds synthetic data and, by the port
+      # setting below, can be reached from this machine only.
+      PHOENIX_ENABLE_AUTH: "false"
+      # Do not report usage statistics to the makers of Phoenix.
+      PHOENIX_TELEMETRY_ENABLED: "false"
+    ports:
+      # The web page, and the address traces are sent to.
+      - "127.0.0.1:6006:6006"
+    volumes:
+      - phoenix_data:/mnt/data
+
 volumes:
   postgres_data:
+  phoenix_data:
 
 configs:
   # A second database for the integration tests, so a test run never touches

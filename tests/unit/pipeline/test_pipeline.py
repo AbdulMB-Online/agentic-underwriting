@@ -223,7 +223,9 @@ def test_pipeline_trace_holds_what_the_agent_was_given_and_what_it_returned(
     )
 
 
-def test_pipeline_traces_hold_no_name_street_or_free_text(state, traces):
+def test_pipeline_traces_and_spans_hold_no_name_street_or_free_text(
+    state, traces, spans
+):
     notes = "Please call Alex after five."
     pipeline = _pipeline(state, _intake_reply(), ENRICHMENT_REPLY, traces=traces)
 
@@ -231,6 +233,7 @@ def test_pipeline_traces_hold_no_name_street_or_free_text(state, traces):
 
     recorded = json.dumps(
         [trace.model_dump(mode="json") for trace in traces.traces(CASE_ID)]
+        + [dict(span.attributes) for span in spans()]
     )
     details = ("Alex Sample", "100 Example Street", notes)
     assert [detail for detail in details if detail in recorded] == []
@@ -247,4 +250,18 @@ def test_pipeline_failed_step_leaves_a_trace_that_names_the_error(state, traces)
     assert [(trace.agent, trace.error) for trace in traces.traces(CASE_ID)] == [
         (Stage.INTAKE, None),
         (Stage.ENRICHMENT, "ModelUnavailableError: down"),
+    ]
+
+
+def test_pipeline_agent_spans_sit_under_one_span_for_the_run(state, spans):
+    _pipeline(state, _intake_reply(), ENRICHMENT_REPLY).submit(CASE_ID, RAW)
+
+    names = {span.context.span_id: span.name for span in spans()}
+    assert [
+        (span.name, names[span.parent.span_id] if span.parent else None)
+        for span in spans()
+    ] == [
+        ("intake", "underwriting_pipeline"),
+        ("enrichment", "underwriting_pipeline"),
+        ("underwriting_pipeline", None),
     ]

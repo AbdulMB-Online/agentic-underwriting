@@ -27,6 +27,7 @@ from agentic_underwriting.contracts.enrichment import EnrichmentInput
 from agentic_underwriting.enrichment.lookups import Lookups
 from agentic_underwriting.model.interface import Model
 from agentic_underwriting.state.manager import StateManager
+from agentic_underwriting.tracing.spans import pipeline_span
 from agentic_underwriting.tracing.tracer import TraceStore, trace_step
 
 # One stage, made ready for a case: the input its agent is given, and the
@@ -75,7 +76,8 @@ class Pipeline:
         An agent's error is passed on. Every stage that finished before it
         stays saved.
         """
-        self._graph.invoke({"case_id": case_id})
+        with pipeline_span(case_id):
+            self._graph.invoke({"case_id": case_id})
         return self._state_manager.get_case(case_id)
 
     def _build_graph(

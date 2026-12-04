@@ -5,7 +5,8 @@
     python -m agentic_underwriting.cli trace CASE_ID
 
 `run` and `resume` call the real model, which costs money. `trace` only
-reads what is stored. All three need the settings in `.env.example`.
+reads what is stored. All three need the settings in `.env.example`. When
+the Phoenix address is set, `run` and `resume` also send their spans there.
 """
 
 import argparse
@@ -36,6 +37,7 @@ from agentic_underwriting.state.postgres import (
     DATABASE_URL_SETTING,
     postgres_state_manager_from_environment,
 )
+from agentic_underwriting.tracing.phoenix import send_spans_to_phoenix_from_environment
 from agentic_underwriting.tracing.postgres import PostgresTraceStore
 from agentic_underwriting.tracing.report import format_trace
 
@@ -51,7 +53,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
     case_id: str = options.case_id or (
         f"case-{datetime.now(UTC):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
     )
+    phoenix: str | None = None
     if options.command != "trace":
+        phoenix = send_spans_to_phoenix_from_environment()
         pipeline = Pipeline(
             state_manager=state_manager,
             trace_store=trace_store,
@@ -76,6 +80,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
         print(f"Stopped by {type(stopped_by).__name__}: {stopped_by}")
     print()
     print(format_trace(trace_store.traces(case_id), full=options.full))
+    if phoenix is not None:
+        print(f"\nThis run can also be browsed in Phoenix at {phoenix}")
     return 0 if stopped_by is None else 1
 
 

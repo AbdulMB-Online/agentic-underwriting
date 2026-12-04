@@ -4,8 +4,9 @@
 one agent, so every stage is traced the same way. The step is handed a model
 that counts its own calls and tokens, so no agent has to report usage.
 
-The trace holds the sanitised input and output: the applicant's name, street
-and free text are masked before it is written.
+The step also runs inside an OpenTelemetry span, which is what Phoenix shows.
+The trace and the span both hold the sanitised input and output: the
+applicant's name, street and free text are masked before either is written.
 """
 
 import time
@@ -19,6 +20,7 @@ from agentic_underwriting.contracts.case import Stage
 from agentic_underwriting.contracts.trace import StepTrace
 from agentic_underwriting.model.interface import Model, ModelReply
 from agentic_underwriting.tracing.sanitize import sanitized
+from agentic_underwriting.tracing.spans import agent_span, record_output
 
 Clock = Callable[[], datetime]
 Timer = Callable[[], float]
@@ -94,26 +96,28 @@ def trace_step[Result: BaseModel](
     started_at = clock()
     started = timer()
     error: str | None = None
-    try:
-        result = step(metered)
-        traced_output = sanitized(result.model_dump(mode="json"))
-        return result
-    except Exception as raised:
-        error = f"{type(raised).__name__}: {raised}"
-        raise
-    finally:
-        store.record(
-            StepTrace(
-                case_id=case_id,
-                agent=agent,
-                started_at=started_at,
-                duration_ms=round((timer() - started) * 1000, 3),
-                input=traced_input,
-                output=traced_output,
-                error=error,
-                model=metered.model,
-                model_calls=metered.calls,
-                input_tokens=metered.input_tokens,
-                output_tokens=metered.output_tokens,
+    with agent_span(case_id, agent.value, traced_input) as span:
+        try:
+            result = step(metered)
+            traced_output = sanitized(result.model_dump(mode="json"))
+            record_output(span, traced_output)
+            return result
+        except Exception as raised:
+            error = f"{type(raised).__name__}: {raised}"
+            raise
+        finally:
+            store.record(
+                StepTrace(
+                    case_id=case_id,
+                    agent=agent,
+                    started_at=started_at,
+                    duration_ms=round((timer() - started) * 1000, 3),
+                    input=traced_input,
+                    output=traced_output,
+                    error=error,
+                    model=metered.model,
+                    model_calls=metered.calls,
+                    input_tokens=metered.input_tokens,
+                    output_tokens=metered.output_tokens,
+                )
             )
-        )

@@ -1,7 +1,9 @@
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 
 import pytest
+from opentelemetry.trace import StatusCode
 from pydantic import BaseModel
 
 from agentic_underwriting.contracts.case import Stage
@@ -108,3 +110,26 @@ def test_trace_step_passes_on_the_error_of_a_failed_step():
             model=model,
             step=_ask(1),
         )
+
+
+# ---------- The OpenTelemetry span of a step, which is what Phoenix shows ----------
+
+
+def test_trace_step_span_carries_the_agent_the_case_and_the_input_and_output(spans):
+    _trace_step(FakeModel(_Note(text="answered")), _ask(1))
+
+    (span,) = spans()
+    assert (
+        span.name,
+        span.attributes["openinference.span.kind"],
+        span.attributes["session.id"],
+        json.loads(span.attributes["input.value"]),
+        json.loads(span.attributes["output.value"]),
+    ) == ("intake", "AGENT", CASE_ID, {"text": "asked"}, {"text": "answered"})
+
+
+def test_trace_step_span_of_a_failed_step_is_marked_as_an_error(spans):
+    _trace_step(FakeModel(ModelUnavailableError("down")), _ask(1))
+
+    (span,) = spans()
+    assert span.status.status_code is StatusCode.ERROR
