@@ -23,6 +23,8 @@ from agentic_underwriting.model.interface import (
     ModelRequestRejectedError,
     ModelUnavailableError,
     TokenUsage,
+    Tool,
+    ToolRunReply,
 )
 
 
@@ -58,19 +60,23 @@ def _failure(status: int) -> httpx2.Response:
 
 
 class _Service:
-    """Stands in for the Anthropic API and keeps each request body it received."""
+    """Stands in for the Anthropic API and keeps each request body it received.
 
-    def __init__(self, reply: dict[str, Any] | httpx2.Response | Exception) -> None:
-        self._reply = reply
+    Given several replies it sends them in order, and repeats the last one.
+    """
+
+    def __init__(self, *replies: dict[str, Any] | httpx2.Response | Exception) -> None:
+        self._replies = list(replies)
         self.bodies: list[dict[str, Any]] = []
 
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         self.bodies.append(json.loads(request.content))
-        if isinstance(self._reply, Exception):
-            raise self._reply
-        if isinstance(self._reply, httpx2.Response):
-            return self._reply
-        return httpx2.Response(200, json=self._reply)
+        reply = self._replies.pop(0) if len(self._replies) > 1 else self._replies[0]
+        if isinstance(reply, Exception):
+            raise reply
+        if isinstance(reply, httpx2.Response):
+            return reply
+        return httpx2.Response(200, json=reply)
 
 
 def _model(service: _Service, **settings: Any) -> AnthropicModel:
@@ -310,3 +316,146 @@ def test_anthropic_model_from_environment_missing_setting_raises_naming_it(
 
     with pytest.raises(RuntimeError, match=setting):
         anthropic_model_from_environment()
+
+
+# ---------- A run with tools ----------
+
+THINKING = {"type": "thinking", "thinking": "", "signature": "signature"}
+
+
+def _asks_for(*tools: str) -> dict[str, Any]:
+    """A response in which the model asks for these tools, thinking block first."""
+    calls = [
+        {"type": "tool_use", "id": f"toolu_{number}", "name": tool, "input": {}}
+        for number, tool in enumerate(tools, start=1)
+    ]
+    return _message(content=[THINKING, *calls], stop_reason="tool_use")
+
+
+def _run_tools(
+    model: AnthropicModel, *, done_after: int = 99, max_rounds: int = 4
+) -> ToolRunReply:
+    """Offer one tool. The work counts as finished after `done_after` calls to it."""
+    ran: list[str] = []
+
+    def run() -> str:
+        ran.append("address_lookup")
+        return "found"
+
+    return model.run_tools(
+        instructions="Gather the evidence.",
+        content="{}",
+        tools=[Tool(name="address_lookup", description="Finds the address.", run=run)],
+        max_rounds=max_rounds,
+        finished=lambda: len(ran) >= done_after,
+    )
+
+
+def test_anthropic_model_run_tools_offers_each_tool_with_no_input_to_fill_in():
+    service = _Service(_message())
+
+    _run_tools(_model(service))
+
+    assert service.bodies[0]["tools"] == [
+        {
+            "name": "address_lookup",
+            "description": "Finds the address.",
+            "input_schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        }
+    ]
+
+
+def test_anthropic_model_run_tools_sends_back_the_models_turn_and_each_tool_result():
+    service = _Service(_asks_for("address_lookup"), _message())
+
+    _run_tools(_model(service))
+
+    turn, results = service.bodies[1]["messages"][1:]
+    assert (
+        turn["role"],
+        [block["type"] for block in turn["content"]],
+        results,
+    ) == (
+        "assistant",
+        ["thinking", "tool_use"],
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": "found"}
+            ],
+        },
+    )
+
+
+def test_anthropic_model_run_tools_ends_when_the_model_stops_and_totals_the_usage():
+    service = _Service(_asks_for("address_lookup"), _message())
+
+    reply = _run_tools(_model(service))
+
+    assert reply == ToolRunReply(
+        usage=TokenUsage(input_tokens=240, output_tokens=60),
+        model="claude-sonnet-5-5",
+        requests=2,
+    )
+
+
+def test_anthropic_model_run_tools_asks_nothing_more_once_the_work_is_finished():
+    service = _Service(_asks_for("address_lookup"))
+
+    _run_tools(_model(service), done_after=1)
+
+    assert len(service.bodies) == 1
+
+
+def test_anthropic_model_run_tools_stops_at_the_round_limit():
+    service = _Service(_asks_for("address_lookup"))
+
+    reply = _run_tools(_model(service), max_rounds=3)
+
+    assert reply.requests == 3
+
+
+def test_anthropic_model_run_tools_tells_the_model_when_it_names_an_unknown_tool():
+    service = _Service(_asks_for("delete_everything"), _message())
+
+    _run_tools(_model(service))
+
+    assert service.bodies[1]["messages"][2]["content"] == [
+        {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "content": "there is no tool named delete_everything",
+            "is_error": True,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("stop_reason", "error"),
+    [("refusal", ModelRefusedError), ("max_tokens", ModelCutOffError)],
+)
+def test_anthropic_model_run_tools_response_that_cannot_be_trusted_raises(
+    stop_reason, error
+):
+    service = _Service(_message(stop_reason=stop_reason, stop_details=None))
+
+    with pytest.raises(error):
+        _run_tools(_model(service))
+
+
+def test_anthropic_model_run_tools_error_carries_what_the_run_had_used_so_far():
+    service = _Service(_asks_for("address_lookup"), _failure(529))
+
+    with pytest.raises(ModelUnavailableError) as caught:
+        _run_tools(_model(service))
+
+    # One request was answered and the second failed.
+    assert (caught.value.requests, caught.value.usage, caught.value.model) == (
+        2,
+        TokenUsage(input_tokens=120, output_tokens=30),
+        "claude-sonnet-5-5",
+    )

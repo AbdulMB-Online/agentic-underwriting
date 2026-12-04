@@ -1,10 +1,12 @@
 """The one thing an agent may depend on to reach a language model.
 
-An agent is handed a `Model` and calls `generate`. It never imports a model
+An agent is handed a `Model`. It calls `generate` for one answer in a fixed
+shape, or `run_tools` to let the model call tools. It never imports a model
 provider's SDK. The adapter that talks to the real service and the fake used
 in tests both satisfy this interface.
 """
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -28,8 +30,39 @@ class ModelReply[Output: BaseModel]:
     model: str
 
 
+@dataclass(frozen=True)
+class Tool:
+    """Something the model may ask to have run.
+
+    The model picks a tool by name and passes it nothing. `run` does the work
+    and returns a short result, which is all the model is told.
+    """
+
+    name: str
+    description: str
+    run: Callable[[], str]
+
+
+@dataclass(frozen=True)
+class ToolRunReply:
+    """How a run with tools went: what it used over every request it made."""
+
+    usage: TokenUsage
+    model: str
+    requests: int
+
+
 class ModelError(Exception):
-    """The model gave no usable answer."""
+    """The model gave no usable answer.
+
+    When a run with tools fails part-way, the error says what the run had
+    used: `requests` counts every request made, the failed one included, and
+    `usage` and `model` come from the requests that were answered before it.
+    """
+
+    requests: int = 1
+    usage: TokenUsage | None = None
+    model: str | None = None
 
 
 class ModelRefusedError(ModelError):
@@ -66,3 +99,23 @@ class Model(Protocol):
         answer.
         """
         ...
+
+    def run_tools(
+        self,
+        *,
+        instructions: str,
+        content: str,
+        tools: Sequence[Tool],
+        max_rounds: int,
+        finished: Callable[[], bool],
+    ) -> ToolRunReply:
+        """Let the model call tools until there is nothing more for it to do.
+
+        Each round is one request. The model names the tools it wants run,
+        they are run in the order it named them, and it is told each result
+        before it is asked again. The run ends when the model calls no tool,
+        when `finished()` is true after a round, or after `max_rounds`
+        requests. Raises a `ModelError` when a request gives no usable answer.
+        """
+        ...
+

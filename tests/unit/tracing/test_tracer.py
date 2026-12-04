@@ -8,11 +8,12 @@ from pydantic import BaseModel
 
 from agentic_underwriting.contracts.case import Stage
 from agentic_underwriting.contracts.trace import StepTrace
-from agentic_underwriting.model.fake import FakeModel
+from agentic_underwriting.model.fake import FakeModel, ToolCalls
 from agentic_underwriting.model.interface import (
     Model,
     ModelUnavailableError,
     TokenUsage,
+    Tool,
 )
 from agentic_underwriting.tracing.tracer import InMemoryTraceStore, trace_step
 
@@ -83,6 +84,47 @@ def test_trace_step_adds_up_the_tokens_of_every_model_call_in_the_step():
     trace = _trace_step(model, _ask(2))
 
     assert (trace.model_calls, trace.input_tokens, trace.output_tokens) == (2, 200, 40)
+
+
+def test_trace_step_counts_every_request_of_a_run_with_tools():
+    def step(model: Model) -> _Note:
+        model.run_tools(
+            instructions="i",
+            content="c",
+            tools=[Tool(name="lookup", description="d", run=lambda: "found")],
+            max_rounds=4,
+            finished=lambda: False,
+        )
+        return _Note(text="done")
+
+    trace = _trace_step(FakeModel(ToolCalls(["lookup"], ["lookup"]), usage=USAGE), step)
+
+    # Two rounds of tool calls, then one request in which the model stops.
+    assert (trace.model_calls, trace.input_tokens, trace.output_tokens) == (3, 300, 60)
+
+
+def test_trace_step_of_a_run_with_tools_that_fails_keeps_what_the_run_had_used():
+    def step(model: Model) -> _Note:
+        model.run_tools(
+            instructions="i",
+            content="c",
+            tools=[Tool(name="lookup", description="d", run=lambda: "found")],
+            max_rounds=4,
+            finished=lambda: False,
+        )
+        return _Note(text="done")
+
+    fails_in_round_two = ToolCalls(["lookup"], ModelUnavailableError("down"))
+
+    trace = _trace_step(FakeModel(fails_in_round_two, usage=USAGE), step)
+
+    assert (
+        trace.error,
+        trace.model_calls,
+        trace.input_tokens,
+        trace.output_tokens,
+        trace.model,
+    ) == ("ModelUnavailableError: down", 2, 100, 20, "fake-model")
 
 
 def test_trace_step_records_a_failed_step_with_its_error_and_what_it_had_used():
