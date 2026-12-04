@@ -1,10 +1,10 @@
 # agentic-underwriting
 
-A multi-agent pipeline that assesses HO-3 homeowners insurance applications. Four agents handle intake, enrichment, risk scoring and recommendation, and together produce an advisory decision: approve, deny or refer to a human underwriter.
+A multi-agent pipeline that assesses HO-3 homeowners insurance applications. Four agents handle intake, enrichment, risk scoring and recommendation, and together produce an advisory decision: approve, decline or refer to a human underwriter.
 
 ## Status
 
-The repository currently holds the project foundation (packaging, type checking, the test runner and continuous integration), the [state and memory design](docs/state-design.md), the contracts, the policy engine, the model adapter, the document reader, and all four agents: intake, enrichment, risk scoring and recommendation. Each agent can be called by itself. The case record and the state manager that stores it in PostgreSQL are in place. The pipeline that connects the agents arrives in a later pull request.
+The repository currently holds the project foundation (packaging, type checking, the test runner and continuous integration), the [state and memory design](docs/state-design.md), the contracts, the policy engine, the model adapter, the document reader, and all four agents: intake, enrichment, risk scoring and recommendation. Each agent can be called by itself. The case record and the state manager that stores it in PostgreSQL are in place. A [pipeline](#pipeline) connects intake and enrichment, and every step it runs is [traced](#tracing). Risk scoring and recommendation join the pipeline next, one at a time.
 
 ## Policy engine
 
@@ -180,6 +180,83 @@ One case record is the source of truth for a case. Agents never touch storage: e
 
 In PostgreSQL a case is one row in `cases`, with each agent's result stored as a JSON document in its own column, and its events are rows in `audit_events`. The tables are defined in `src/agentic_underwriting/state/schema.sql`.
 
+## Pipeline
+
+`Pipeline` runs a case through the agents, one stage after another. It is a LangGraph graph with one node for each stage. Today it connects intake and enrichment.
+
+- **The graph carries only the case ID.** Each node reads the case record from the state manager, builds its agent's input from what earlier stages saved, runs the agent, and hands the result to the state manager to commit. The case record stays the single source of truth.
+- **Two entry points.** `submit(case_id, raw_application)` creates a case and runs it. `resume(case_id)` runs the stages a case has not finished.
+- **A run starts at the first unfinished stage,** which it reads from the case's status. A case that stopped part-way resumes without repeating saved work, and resuming a finished case runs nothing.
+- **A failed step stops the run.** The agent's error is passed on to the caller, and every stage that finished before it stays saved. Retrying a failed step and escalating to a person arrive with the failure handling work.
+
+## Tracing
+
+Every agent step the pipeline runs leaves a trace, whether the step succeeded or failed.
+
+| In a trace | Meaning |
+|---|---|
+| `case_id`, `agent` | Which case, and which agent ran |
+| `started_at`, `duration_ms` | When the step started and how long it took |
+| `input`, `output` | What the agent was given and what it returned, sanitised |
+| `error` | Empty when the step succeeded. On failure, the kind of error and its message, and there is no output. |
+| `model`, `model_calls` | The model that answered, and how many calls the step made |
+| `input_tokens`, `output_tokens` | The totals over every model call in the step |
+
+- **No agent reports its own usage.** Each step is handed a model that counts the calls made through it and the tokens they used.
+- **Traces are sanitised before they are written.** The applicant's name and street are masked, and free text (the notes and the document) is replaced by its length. An intake issue that quotes what the applicant submitted keeps its question and its kind, and its message is replaced by its length. Every other value is kept. The case record is where the full application is held.
+- **Traces are kept in PostgreSQL,** in the `step_traces` table, and in memory for unit tests. One test suite runs against both.
+
+### Run a case and read its trace
+
+```bash
+uv run --env-file .env python -m agentic_underwriting.cli run playground/samples/approve_clean_application.txt
+```
+
+This runs the document through the pipeline against the real model and PostgreSQL, which makes a few small paid requests, and prints the trace:
+
+```text
+Case case-20261204-124759-1111dc   status: enrichment_done
+
+[1] intake         ok         4,566 ms   1 model call   4,069 in / 826 out tokens   claude-sonnet-5-5
+    started 2026-12-04 12:47:59 UTC
+    input:
+      {
+        "document_text": "[redacted: 727 characters]"
+      }
+    output:
+      {
+        "full_name": "[redacted]",
+        "street": "[redacted]",
+        "city": "Richmond",
+        "state": "VA",
+        ...
+      }
+
+[2] enrichment     ok           774 ms   1 model call   1,003 in / 24 out tokens   claude-sonnet-5-5
+    ...
+
+Total: 2 steps, 5,340 ms, 2 model calls, 5,072 in / 850 out tokens
+```
+
+| Command | What it does | Model call |
+|---|---|---|
+| `run DOCUMENT` | Runs a `.txt` or `.pdf` application as a new case and prints its trace. `--case-id` names the case. | Paid |
+| `resume CASE_ID` | Runs the stages a case has not finished and prints its trace | Paid |
+| `trace CASE_ID` | Prints the stored trace of a case | None |
+
+The printed trace leaves out empty values and cuts long text. Add `--full` to see every input and output as recorded.
+
+### Phoenix
+
+The same run can be browsed in [Arize Phoenix](https://arize.com/docs/phoenix), which `docker compose up -d` starts at `http://localhost:6006`. Each run appears as a tree: the pipeline, each agent step under it, and each model call under its agent.
+
+- A run and its agent steps open OpenTelemetry spans. With `PHOENIX_COLLECTOR_ENDPOINT` set, `run` and `resume` send them to Phoenix. With it empty, nothing is sent.
+- An agent's span holds the same sanitised input and output as its trace.
+- The model-call spans come from an instrumentation library that watches the Anthropic SDK from outside, so the model adapter is unchanged. They carry the model, the timing and the token counts, and not the prompt or the answer.
+- The local Phoenix has no sign-in and does not report usage statistics. Its port is published to this machine only.
+
+The traces in PostgreSQL are the record of a run. Phoenix is a viewer on top of it.
+
 ## Model access
 
 Every model call goes through one narrow interface, `Model.generate(instructions, content, output_type)`, which returns an answer already in the requested shape together with the token counts.
@@ -191,7 +268,7 @@ Every model call goes through one narrow interface, `Model.generate(instructions
 ## Requirements
 
 - [uv](https://docs.astral.sh/uv/), which installs Python 3.12 and the project dependencies.
-- [Docker](https://www.docker.com/), to run PostgreSQL. The unit tests do not need it.
+- [Docker](https://www.docker.com/), to run PostgreSQL and Phoenix. The unit tests do not need it.
 
 ## Setup
 
@@ -199,13 +276,13 @@ Every model call goes through one narrow interface, `Model.generate(instructions
 uv sync
 ```
 
-Start the database:
+Start the database and Phoenix:
 
 ```bash
 docker compose up -d
 ```
 
-This runs PostgreSQL 17 in a container with two databases: `underwriting` for case records and `underwriting_test` for the integration tests. `docker compose down` stops it and keeps the data.
+This runs two containers. PostgreSQL 17 has two databases: `underwriting` for case records and traces, and `underwriting_test` for the integration tests. Phoenix shows the traces of each run at `http://localhost:6006`. `docker compose down` stops both and keeps the data.
 
 Copy `.env.example` to `.env` and fill in the key. The `.env` file is git-ignored.
 
@@ -214,7 +291,8 @@ Copy `.env.example` to `.env` and fill in the key. The `.env` file is git-ignore
 | `ANTHROPIC_API_KEY` | Key for the Anthropic API |
 | `ANTHROPIC_MODEL` | The model every agent calls, `claude-sonnet-5-5` |
 | `MOCK_SERVICES_URL` | Address of the mock server, `http://localhost:8600`. Leave it empty to answer the enrichment lookups in-process. |
-| `DATABASE_URL` | Address of the database that holds the case records |
+| `DATABASE_URL` | Address of the database that holds the case records and traces |
+| `PHOENIX_COLLECTOR_ENDPOINT` | Address of Phoenix, `http://localhost:6006`. Leave it empty to send nothing to Phoenix. |
 | `TEST_DATABASE_URL` | Address of the separate database the integration tests use, which they empty on each run |
 
 The database user name and password are the local ones from `compose.yaml` and protect nothing but that container. The type check and the unit tests need none of these settings.
@@ -226,7 +304,7 @@ uv run mypy
 uv run pytest -m "not integration and not slow and not eval and not paid and not live"
 ```
 
-The integration tests start the mock server on a local port and run the enrichment agent against it over HTTP, and they run the state manager suite against PostgreSQL. They need the database running, no key, and reach nothing outside the machine:
+The integration tests start the mock server on a local port and run the enrichment agent against it over HTTP, and they run the state manager and trace store suites against PostgreSQL. They need the database running, no key, and reach nothing outside the machine:
 
 ```bash
 uv run --env-file .env pytest -m "integration and not eval and not paid and not live"
@@ -275,13 +353,17 @@ The page holds no rules of its own and is a developer aid. Streamlit is installe
 | `src/agentic_underwriting/enrichment/` | The lookup interfaces, the mocked sources, the mock server, the HTTP lookups and the made-up data |
 | `src/agentic_underwriting/agents/` | The agents, each callable on its own |
 | `src/agentic_underwriting/state/` | The state manager, in memory and in PostgreSQL, and the table definitions |
+| `src/agentic_underwriting/pipeline.py` | The LangGraph pipeline that runs a case through the agents |
+| `src/agentic_underwriting/tracing/` | Step traces, their stores, sanitising, the printed report, and the spans sent to Phoenix |
+| `src/agentic_underwriting/cli.py` | The command that runs a case and prints its trace |
 | `playground/app.py` | Page for trying an application by hand |
 | `playground/samples/` | Sample documents to upload in the playground |
 | `docs/state-design.md` | State and memory design |
 | `tests/unit/` | Fast tests that need no network or infrastructure |
 | `tests/integration/` | Tests that start the mock server on a local port |
 | `tests/state/` | One suite run against every state manager: in memory as a unit test, PostgreSQL as an integration test |
-| `compose.yaml` | Starts PostgreSQL in Docker |
+| `tests/tracing/` | One suite run against every trace store, in the same way |
+| `compose.yaml` | Starts PostgreSQL and Phoenix in Docker |
 | `tests/live/` | Checks that call the real model; run by hand only |
 | `.env.example` | The settings a real model call needs, without values |
 | `.github/workflows/ci.yml` | Continuous integration workflow |

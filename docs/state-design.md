@@ -97,9 +97,9 @@ The design above is the target. This is what exists in the code today.
 | Audit events in the same transaction as the stage result | Built, in PostgreSQL |
 | PostgreSQL as the source of truth | Built. Each stage result is a JSON document in its own column. |
 | In-memory state manager for unit tests | Built. One test suite runs against both. |
-| Orchestrator and read-only projections | Arrives with the pipeline |
-| LangGraph checkpoints | Arrives with the pipeline |
-| Traces | Arrives with the pipeline |
+| Orchestrator and read-only projections | Built for intake and enrichment, as a LangGraph graph. Each node builds its agent's input from the case record. Risk scoring and recommendation join next. |
+| LangGraph checkpoints | Not used so far. The graph carries only the case ID, and a run starts at the first stage the case record shows as unfinished, so the case record alone says what runs next. |
+| Traces | Built. One sanitised trace for each agent step, kept in PostgreSQL, with the same steps shown as spans in Phoenix. |
 | Redis cache | On hold. The lookups are local mocks, so there is nothing slow to cache. |
 
 ## Memory rules
