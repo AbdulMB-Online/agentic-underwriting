@@ -66,9 +66,11 @@ Code confirms that a value has a source and a valid shape. Whether the model rea
 
 There are four lookups: address, property record, hazard data and claims history. Each sits behind its own small interface, so the agent does not know what answers it.
 
-- The model plans. At each step it picks which lookups to run next, from which inputs exist and how each lookup ended. It is not sent the applicant's details.
-- Plain code decides what really runs: a lookup runs only when its inputs exist, never twice, and never past the step limit. The address lookup runs before the hazard lookup, which needs the region it returns.
+- The model acts. It is offered one tool for each lookup and calls the ones it wants run, through the model API's tool calling. After each call it is told how the lookup ended, and it can call more tools in a further round. A typical run takes two rounds: the address, property record and claims lookups together, then the hazard lookup once the address has given a region.
+- Plain code keeps control of what a call does: a lookup runs only when its inputs exist, never twice, and never past the round limit. A hazard lookup called before the address is known is told to wait.
+- A tool takes no input from the model. Code supplies the applicant's details to the lookup, and the model is told only `found`, `not_found` or `unavailable`, so it is never shown those details.
 - Every lookup ends with evidence, stamped with its source and the time, or with a gap that says why: `not_found`, `unavailable`, `missing_input` or `not_requested`. A missing record is never replaced with a default.
+- A lookup that fails, for whatever reason, never ends the step. A fault no source should raise is recorded as `unavailable` with the kind of error, the other lookups still run, and the gap sends the case to a person.
 - Code compares each declared answer with the fact found. A difference is recorded as a discrepancy with both values. The declared answer is never overwritten.
 
 ### Mocked sources
@@ -203,6 +205,7 @@ Every agent step the pipeline runs leaves a trace, whether the step succeeded or
 | `input_tokens`, `output_tokens` | The totals over every model call in the step |
 
 - **No agent reports its own usage.** Each step is handed a model that counts the calls made through it and the tokens they used.
+- **Tool calls are recorded.** Each lookup the enrichment agent runs is added to its step's trace with the tool, the source that answered, how long it took and how it ended: `found`, `not_found` or `unavailable`.
 - **Traces are sanitised before they are written.** The applicant's name and street are masked, and free text (the notes and the document) is replaced by its length. An intake issue that quotes what the applicant submitted keeps its question and its kind, and its message is replaced by its length. Every other value is kept. The case record is where the full application is held.
 - **Traces are kept in PostgreSQL,** in the `step_traces` table, and in memory for unit tests. One test suite runs against both.
 
@@ -215,11 +218,11 @@ uv run --env-file .env python -m agentic_underwriting.cli run playground/samples
 This runs the document through the pipeline against the real model and PostgreSQL, which makes a few small paid requests, and prints the trace:
 
 ```text
-Case four-agents-approve   status: completed
+Case native-tools-approve   status: completed
 Decision: APPROVE (green)
 
-[1] intake         ok         4,278 ms   1 model call   4,069 in / 825 out tokens   claude-sonnet-5-5
-    started 2026-12-04 19:04:50 UTC
+[1] intake         ok         4,443 ms   1 model call   4,069 in / 823 out tokens   claude-sonnet-5-5
+    started 2026-12-04 21:26:42 UTC
     input:
       {
         "document_text": "[redacted: 727 characters]"
@@ -233,16 +236,22 @@ Decision: APPROVE (green)
         ...
       }
 
-[2] enrichment     ok         1,029 ms   1 model call   1,003 in / 24 out tokens   claude-sonnet-5-5
+[2] enrichment     ok         1,298 ms   2 model calls   3,074 in / 111 out tokens   claude-sonnet-5-5
+    started 2026-12-04 21:26:46 UTC
+    tool calls:
+      address          found               7 ms   mock_address_lookup
+      property_record  found               3 ms   mock_property_records
+      claims           found               1 ms   mock_claims_history
+      hazard           found               3 ms   mock_hazard_data
     ...
 
-[3] risk_scoring   ok         2,786 ms   1 model call   1,699 in / 257 out tokens   claude-sonnet-5-5
+[3] risk_scoring   ok         2,992 ms   1 model call   1,699 in / 254 out tokens   claude-sonnet-5-5
     ...
 
-[4] recommendation ok         2,638 ms   1 model call   1,410 in / 191 out tokens   claude-sonnet-5-5
+[4] recommendation ok         2,857 ms   1 model call   1,407 in / 279 out tokens   claude-sonnet-5-5
     ...
 
-Total: 4 steps, 10,732 ms, 4 model calls, 8,181 in / 1,297 out tokens
+Total: 4 steps, 11,590 ms, 5 model calls, 10,249 in / 1,467 out tokens
 ```
 
 | Command | What it does | Model call |
@@ -255,7 +264,7 @@ The printed trace leaves out empty values and cuts long text. Add `--full` to se
 
 ### Phoenix
 
-The same run can be browsed in [Arize Phoenix](https://arize.com/docs/phoenix), which `docker compose up -d` starts at `http://localhost:6006`. Each run appears as a tree: the pipeline, each agent step under it, and each model call under its agent.
+The same run can be browsed in [Arize Phoenix](https://arize.com/docs/phoenix), which `docker compose up -d` starts at `http://localhost:6006`. Each run appears as a tree: the pipeline, each agent step under it, and under each agent its model calls and tool calls in the order they happened. The run's output is how the case ended: its status and, once decided, the decision.
 
 - A run and its agent steps open OpenTelemetry spans. With `PHOENIX_COLLECTOR_ENDPOINT` set, `run` and `resume` send them to Phoenix. With it empty, nothing is sent.
 - An agent's span holds the same sanitised input and output as its trace.
@@ -266,11 +275,16 @@ The traces in PostgreSQL are the record of a run. Phoenix is a viewer on top of 
 
 ## Model access
 
-Every model call goes through one narrow interface, `Model.generate(instructions, content, output_type)`, which returns an answer already in the requested shape together with the token counts.
+Every model call goes through one narrow interface with two methods.
+
+| Method | What it does |
+|---|---|
+| `generate(instructions, content, output_type)` | One answer, already in the requested shape, with the token counts |
+| `run_tools(instructions, content, tools, max_rounds, finished)` | Lets the model call tools. Each tool is run and the model is told the result before it is asked again, until it calls nothing more, the work is finished or the round limit is reached. |
 
 - `model/anthropic_adapter.py` is the only module that imports the `anthropic` SDK. Agents receive a model by injection and never name a provider.
 - The adapter checks why the model stopped before it reads the answer, and reports each failure as a named error: refused, cut off, invalid output, unavailable (worth trying again) or request rejected (a setup fault).
-- `model/fake.py` is a stand-in that returns the answers it was handed. The unit tests use it, so they need no key and no network.
+- `model/fake.py` is a stand-in that returns the answers it was handed, or plays a scripted run of tool calls. The unit tests use it, so they need no key and no network.
 
 ## Requirements
 

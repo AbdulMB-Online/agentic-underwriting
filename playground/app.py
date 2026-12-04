@@ -585,7 +585,7 @@ def _free_text_tab() -> None:
     try:
         with st.spinner("Intake agent: asking the model..."):
             application = intake_agent(raw_application, model=model)
-        with st.spinner("Enrichment agent: planning and running lookups..."):
+        with st.spinner("Enrichment agent: calling the lookup tools..."):
             enrichment = enrichment_agent(
                 EnrichmentInput(case_id="playground", application=application),
                 model=model,
