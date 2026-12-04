@@ -10,6 +10,7 @@ from agentic_underwriting.agents.risk_scoring import RiskExplanationDraft
 from agentic_underwriting.contracts.application import RawApplication
 from agentic_underwriting.contracts.case import CaseStatus, Stage
 from agentic_underwriting.contracts.enrichment import Lookup
+from agentic_underwriting.enrichment.lookups import Lookups
 from agentic_underwriting.contracts.risk import RiskFactor
 from agentic_underwriting.enrichment.mock import (
     MOCK_DATA_PATH,
@@ -130,13 +131,14 @@ def _pipeline(
     state: InMemoryStateManager,
     *replies: Any,
     traces: InMemoryTraceStore | None = None,
+    lookups: Lookups | None = None,
 ) -> Pipeline:
     """A pipeline whose model gives the canned replies, in the order asked."""
     return Pipeline(
         state_manager=state,
         trace_store=traces or InMemoryTraceStore(),
         model=FakeModel(*replies, usage=USAGE),
-        lookups=mock_lookups(load_mock_data(MOCK_DATA_PATH)),
+        lookups=lookups or mock_lookups(load_mock_data(MOCK_DATA_PATH)),
         rules=load_rules(HO3_V2_PATH),
     )
 
@@ -301,6 +303,40 @@ def test_pipeline_traces_and_spans_hold_no_name_street_or_free_text(
     assert [detail for detail in details if detail in recorded] == []
 
 
+def test_pipeline_trace_lists_each_lookup_enrichment_ran_and_how_it_ended(
+    state, traces
+):
+    hazard_is_down = mock_lookups(
+        load_mock_data(MOCK_DATA_PATH), unavailable=[Lookup.HAZARD]
+    )
+    pipeline = _pipeline(state, *REPLIES, traces=traces, lookups=hazard_is_down)
+
+    pipeline.submit(CASE_ID, RAW)
+
+    enrichment = traces.traces(CASE_ID)[1]
+    assert [(call.tool, call.source, call.outcome) for call in enrichment.tool_calls] == [
+        ("address", "mock_address_lookup", "found"),
+        ("property_record", "mock_property_records", "found"),
+        ("hazard", "mock_hazard_data", "unavailable"),
+        ("claims", "mock_claims_history", "found"),
+    ]
+
+
+def test_pipeline_trace_has_no_tool_call_for_a_lookup_that_never_ran(state, traces):
+    # No source knows this address, so there is no region to look hazards up for.
+    unknown = {"street": "1 Nowhere Road"}
+    pipeline = _pipeline(state, _intake_reply(**unknown), *REPLIES[1:], traces=traces)
+
+    pipeline.submit(CASE_ID, RAW.model_copy(update=unknown))
+
+    enrichment = traces.traces(CASE_ID)[1]
+    assert [(call.tool, call.outcome) for call in enrichment.tool_calls] == [
+        ("address", "not_found"),
+        ("property_record", "not_found"),
+        ("claims", "not_found"),
+    ]
+
+
 def test_pipeline_failed_step_leaves_a_trace_that_names_the_error(state, traces):
     pipeline = _pipeline(
         state, _intake_reply(), ModelUnavailableError("down"), traces=traces
@@ -315,7 +351,7 @@ def test_pipeline_failed_step_leaves_a_trace_that_names_the_error(state, traces)
     ]
 
 
-def test_pipeline_agent_spans_sit_under_one_span_for_the_run(state, spans):
+def test_pipeline_spans_show_the_run_its_agents_and_their_lookups(state, spans):
     _pipeline(state, *REPLIES).submit(CASE_ID, RAW)
 
     names = {span.context.span_id: span.name for span in spans()}
@@ -324,6 +360,10 @@ def test_pipeline_agent_spans_sit_under_one_span_for_the_run(state, spans):
         for span in spans()
     ] == [
         ("intake", "underwriting_pipeline"),
+        ("address_lookup", "enrichment"),
+        ("property_record_lookup", "enrichment"),
+        ("hazard_lookup", "enrichment"),
+        ("claims_lookup", "enrichment"),
         ("enrichment", "underwriting_pipeline"),
         ("risk_scoring", "underwriting_pipeline"),
         ("recommendation", "underwriting_pipeline"),
@@ -342,3 +382,22 @@ def test_pipeline_span_ends_with_the_status_and_decision_of_the_case(
         "decision": "approve",
         "colour": "green",
     }
+
+
+def test_pipeline_tool_span_says_what_the_tool_is_and_what_it_takes(state, spans):
+    _pipeline(state, *REPLIES).submit(CASE_ID, RAW)
+
+    hazard = next(span for span in spans() if span.name == "hazard_lookup")
+    assert (
+        hazard.attributes["tool.name"],
+        hazard.attributes["tool.description"],
+        json.loads(hazard.attributes["tool.parameters"]),
+    ) == (
+        "hazard_lookup",
+        "Looks up hazard evidence in mock_hazard_data.",
+        {
+            "type": "object",
+            "properties": {"region_id": {"type": "string"}},
+            "required": ["region_id"],
+        },
+    )

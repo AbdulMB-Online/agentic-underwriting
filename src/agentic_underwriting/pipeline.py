@@ -33,6 +33,7 @@ from agentic_underwriting.model.interface import Model
 from agentic_underwriting.policy.rules import PolicyRules
 from agentic_underwriting.state.manager import StateManager
 from agentic_underwriting.tracing.spans import pipeline_span, record_output
+from agentic_underwriting.tracing.tools import traced_lookups
 from agentic_underwriting.tracing.tracer import TraceStore, trace_step
 
 # One stage, made ready for a case: the input its agent is given, and the
@@ -78,7 +79,7 @@ class Pipeline:
         self._state_manager = state_manager
         self._trace_store = trace_store
         self._model = model
-        self._lookups = lookups
+        self._lookups = traced_lookups(lookups)
         self._rules = rules
         self._steps: dict[Stage, Callable[[CaseRecord], Step]] = {
             Stage.INTAKE: self._intake,

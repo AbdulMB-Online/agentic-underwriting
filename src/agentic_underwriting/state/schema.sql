@@ -47,3 +47,8 @@ CREATE TABLE IF NOT EXISTS step_traces (
 );
 
 CREATE INDEX IF NOT EXISTS step_traces_by_case ON step_traces (case_id, trace_id);
+
+-- The tool calls a step made, such as lookups. Added after the table was
+-- first created, so it is added here to a table that may already exist.
+ALTER TABLE step_traces
+    ADD COLUMN IF NOT EXISTS tool_calls JSON NOT NULL DEFAULT '[]';
