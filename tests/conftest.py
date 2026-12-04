@@ -14,6 +14,13 @@ from agentic_underwriting.contracts.application import (
     RoofMaterial,
     TriState,
 )
+from agentic_underwriting.contracts.risk import (
+    FactorExplanation,
+    RiskAssessment,
+    RiskFactor,
+)
+from agentic_underwriting.policy.assessment import PolicyAssessment, assess
+from agentic_underwriting.policy.rules import HO3_V2_PATH, load_rules
 from agentic_underwriting.contracts.enrichment import (
     AddressEvidence,
     ClaimsEvidence,
@@ -118,6 +125,44 @@ def make_enrichment() -> Callable[..., EnrichmentResult]:
             discrepancies=found.pop("discrepancies", ()),
             gaps=gaps,
             **found,
+        )
+
+    return _make
+
+
+@pytest.fixture
+def make_risk_assessment(
+    make_application: Callable[..., NormalizedApplication],
+    make_enrichment: Callable[..., EnrichmentResult],
+) -> Callable[..., RiskAssessment]:
+    """Build the assessment of one case under the ho3_v2 rules.
+
+    With nothing passed the case has nothing against it. A test passes the
+    evidence and the answers it changes.
+    """
+
+    def _make(evidence: dict[str, Any] | None = None, **answers: Any) -> RiskAssessment:
+        enrichment = make_enrichment(**(evidence or {}))
+        computed = assess(
+            make_application(**answers),
+            enrichment,
+            assessment_year=2026,
+            rules=load_rules(HO3_V2_PATH),
+        )
+        return RiskAssessment.model_validate(
+            {
+                **{
+                    name: getattr(computed, name)
+                    for name in PolicyAssessment.model_fields
+                },
+                "case_id": enrichment.case_id,
+                "discrepancies": enrichment.discrepancies,
+                "gaps": enrichment.gaps,
+                "explanations": tuple(
+                    FactorExplanation(factor=factor, text=f"About {factor.value}.")
+                    for factor in RiskFactor
+                ),
+            }
         )
 
     return _make

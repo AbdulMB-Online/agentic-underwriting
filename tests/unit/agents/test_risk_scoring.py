@@ -10,7 +10,7 @@ from agentic_underwriting.agents.risk_scoring import (
     RiskExplanationDraft,
     risk_scoring_agent,
 )
-from agentic_underwriting.contracts.application import ConstructionType
+from agentic_underwriting.contracts.application import ConstructionType, TriState
 from agentic_underwriting.contracts.enrichment import (
     Discrepancy,
     PropertyEvidence,
@@ -63,12 +63,14 @@ def _notes(*factors: RiskFactor, **texts: str) -> RiskExplanationDraft:
 
 @pytest.fixture
 def case(make_application, make_enrichment):
-    """The input for one case, with any evidence changed."""
+    """The input for one case, with any answers or evidence changed."""
 
-    def _case(**evidence: Any) -> RiskScoringInput:
+    def _case(
+        answers: dict[str, Any] | None = None, **evidence: Any
+    ) -> RiskScoringInput:
         return RiskScoringInput(
             case_id="case-001",
-            application=make_application(),
+            application=make_application(**(answers or {})),
             enrichment=make_enrichment(**evidence),
             assessment_year=ASSESSMENT_YEAR,
         )
@@ -187,6 +189,26 @@ def test_risk_scoring_agent_content_says_when_the_score_is_provisional(case):
         True,
         "assumed_for_missing",
     )
+
+
+def test_risk_scoring_agent_content_keeps_the_answer_of_an_assumed_part(case):
+    # A part and the answer behind it can share a name, as known damage does.
+    # The part's assumed score must not replace the answer.
+    unanswered = {
+        "known_damage": TriState.UNKNOWN,
+        "smoke_detectors": TriState.UNKNOWN,
+        "swimming_pool": TriState.UNKNOWN,
+    }
+    model = FakeModel(_notes())
+
+    _run(case(unanswered), model)
+
+    inputs = json.loads(model.requests[0].content)["scored_inputs"]
+    assert (
+        inputs["structural"]["known_damage"],
+        inputs["safety"]["smoke_detectors"],
+        inputs["safety"]["swimming_pool"],
+    ) == ("unknown", "unknown", "unknown")
 
 
 def test_risk_scoring_agent_content_holds_no_applicant_details(case):
