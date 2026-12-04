@@ -1,0 +1,119 @@
+"""Tracing: records what each agent step did, how long it took and what it used.
+
+`trace_step` runs one step and writes its trace. It knows nothing about any
+one agent, so every stage is traced the same way. The step is handed a model
+that counts its own calls and tokens, so no agent has to report usage.
+
+The trace holds the sanitised input and output: the applicant's name, street
+and free text are masked before it is written.
+"""
+
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any, Protocol
+
+from pydantic import BaseModel
+
+from agentic_underwriting.contracts.case import Stage
+from agentic_underwriting.contracts.trace import StepTrace
+from agentic_underwriting.model.interface import Model, ModelReply
+from agentic_underwriting.tracing.sanitize import sanitized
+
+Clock = Callable[[], datetime]
+Timer = Callable[[], float]
+
+
+class TraceStore(Protocol):
+    def record(self, trace: StepTrace) -> None: ...
+
+    def traces(self, case_id: str) -> tuple[StepTrace, ...]:
+        """Every trace of one case, in the order the steps ran."""
+        ...
+
+
+class InMemoryTraceStore:
+    """Keeps traces in memory. Unit tests use it, so they need no database."""
+
+    def __init__(self) -> None:
+        self._traces: list[StepTrace] = []
+
+    def record(self, trace: StepTrace) -> None:
+        self._traces.append(trace)
+
+    def traces(self, case_id: str) -> tuple[StepTrace, ...]:
+        return tuple(trace for trace in self._traces if trace.case_id == case_id)
+
+
+class MeteredModel:
+    """A model that counts the calls made through it and the tokens they used.
+
+    A call that fails is counted as a call. It adds no tokens, because a
+    failed call reports none.
+    """
+
+    def __init__(self, model: Model) -> None:
+        self._model = model
+        self.calls = 0
+        self.input_tokens = 0
+        self.output_tokens = 0
+        self.model: str | None = None
+
+    def generate[Output: BaseModel](
+        self, *, instructions: str, content: str, output_type: type[Output]
+    ) -> ModelReply[Output]:
+        self.calls += 1
+        reply = self._model.generate(
+            instructions=instructions, content=content, output_type=output_type
+        )
+        self.input_tokens += reply.usage.input_tokens
+        self.output_tokens += reply.usage.output_tokens
+        self.model = reply.model
+        return reply
+
+
+def trace_step[Result: BaseModel](
+    store: TraceStore,
+    *,
+    case_id: str,
+    agent: Stage,
+    agent_input: BaseModel,
+    model: Model,
+    step: Callable[[Model], Result],
+    clock: Clock = lambda: datetime.now(UTC),
+    timer: Timer = time.perf_counter,
+) -> Result:
+    """Run one agent step and record its trace.
+
+    `step` is the agent's work, given the model to use. Its result is
+    returned and its error is passed on. The trace is recorded either way.
+    """
+    metered = MeteredModel(model)
+    traced_input = sanitized(agent_input.model_dump(mode="json"))
+    traced_output: dict[str, Any] | None = None
+    started_at = clock()
+    started = timer()
+    error: str | None = None
+    try:
+        result = step(metered)
+        traced_output = sanitized(result.model_dump(mode="json"))
+        return result
+    except Exception as raised:
+        error = f"{type(raised).__name__}: {raised}"
+        raise
+    finally:
+        store.record(
+            StepTrace(
+                case_id=case_id,
+                agent=agent,
+                started_at=started_at,
+                duration_ms=round((timer() - started) * 1000, 3),
+                input=traced_input,
+                output=traced_output,
+                error=error,
+                model=metered.model,
+                model_calls=metered.calls,
+                input_tokens=metered.input_tokens,
+                output_tokens=metered.output_tokens,
+            )
+        )

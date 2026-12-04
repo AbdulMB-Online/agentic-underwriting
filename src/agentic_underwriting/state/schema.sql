@@ -1,4 +1,5 @@
--- The case record and its audit trail. Safe to run more than once.
+-- The case record, its audit trail and the trace of each agent step.
+-- Safe to run more than once.
 
 CREATE TABLE IF NOT EXISTS cases (
     case_id          TEXT PRIMARY KEY,
@@ -25,3 +26,24 @@ CREATE TABLE IF NOT EXISTS audit_events (
     -- One event per version of a case.
     UNIQUE (case_id, case_version)
 );
+
+-- One row for each agent step that ran, in the order the steps ran.
+CREATE TABLE IF NOT EXISTS step_traces (
+    trace_id       BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    case_id        TEXT NOT NULL,
+    agent          TEXT NOT NULL,
+    started_at     TIMESTAMPTZ NOT NULL,
+    duration_ms    DOUBLE PRECISION NOT NULL,
+    -- JSON, not JSONB: it keeps the fields in the order they were written,
+    -- which is the order a person reads them in a trace.
+    input          JSON NOT NULL,
+    -- A step has an output when it succeeded and an error when it failed.
+    output         JSON,
+    error          TEXT,
+    model          TEXT,
+    model_calls    INTEGER NOT NULL,
+    input_tokens   INTEGER NOT NULL,
+    output_tokens  INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS step_traces_by_case ON step_traces (case_id, trace_id);

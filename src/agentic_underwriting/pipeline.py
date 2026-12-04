@@ -3,7 +3,8 @@
 The pipeline is a LangGraph graph with one node for each stage. The graph
 carries only the case ID. Each node reads the case record from the state
 manager, builds its agent's input from what earlier stages saved, runs the
-agent, and hands the result back to the state manager to commit.
+agent, and hands the result back to the state manager to commit. Every step
+leaves a trace, whether it succeeded or failed.
 
 Because every result is saved as soon as its stage finishes, a run that
 stops part-way loses nothing: `resume` starts at the stage after the last
@@ -26,6 +27,11 @@ from agentic_underwriting.contracts.enrichment import EnrichmentInput
 from agentic_underwriting.enrichment.lookups import Lookups
 from agentic_underwriting.model.interface import Model
 from agentic_underwriting.state.manager import StateManager
+from agentic_underwriting.tracing.tracer import TraceStore, trace_step
+
+# One stage, made ready for a case: the input its agent is given, and the
+# agent's work on that input once it is handed a model.
+Step = tuple[BaseModel, Callable[[Model], BaseModel]]
 
 
 class PipelineState(TypedDict):
@@ -41,12 +47,18 @@ class Pipeline:
     STAGES: tuple[Stage, ...] = (Stage.INTAKE, Stage.ENRICHMENT)
 
     def __init__(
-        self, *, state_manager: StateManager, model: Model, lookups: Lookups
+        self,
+        *,
+        state_manager: StateManager,
+        trace_store: TraceStore,
+        model: Model,
+        lookups: Lookups,
     ) -> None:
         self._state_manager = state_manager
+        self._trace_store = trace_store
         self._model = model
         self._lookups = lookups
-        self._agents: dict[Stage, Callable[[CaseRecord], BaseModel]] = {
+        self._steps: dict[Stage, Callable[[CaseRecord], Step]] = {
             Stage.INTAKE: self._intake,
             Stage.ENRICHMENT: self._enrichment,
         }
@@ -89,7 +101,15 @@ class Pipeline:
     def _run_stage(self, stage: Stage, state: PipelineState) -> PipelineState:
         """One graph node: read the case, run the stage's agent, save the result."""
         record = self._state_manager.get_case(state["case_id"])
-        result = self._agents[stage](record)
+        agent_input, step = self._steps[stage](record)
+        result = trace_step(
+            self._trace_store,
+            case_id=record.case_id,
+            agent=stage,
+            agent_input=agent_input,
+            model=self._model,
+            step=step,
+        )
         self._state_manager.commit_stage(
             record.case_id,
             expected_version=record.version,
@@ -98,13 +118,15 @@ class Pipeline:
         )
         return state
 
-    def _intake(self, record: CaseRecord) -> BaseModel:
-        return intake_agent(record.raw_application, model=self._model)
+    def _intake(self, record: CaseRecord) -> Step:
+        raw_application = record.raw_application
+        return raw_application, lambda model: intake_agent(raw_application, model=model)
 
-    def _enrichment(self, record: CaseRecord) -> BaseModel:
+    def _enrichment(self, record: CaseRecord) -> Step:
         assert record.application is not None
-        return enrichment_agent(
-            EnrichmentInput(case_id=record.case_id, application=record.application),
-            model=self._model,
-            lookups=self._lookups,
+        enrichment_input = EnrichmentInput(
+            case_id=record.case_id, application=record.application
+        )
+        return enrichment_input, lambda model: enrichment_agent(
+            enrichment_input, model=model, lookups=self._lookups
         )

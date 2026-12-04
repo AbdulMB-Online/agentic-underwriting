@@ -1,3 +1,4 @@
+import json
 from typing import Any
 
 import pytest
@@ -5,7 +6,7 @@ import pytest
 from agentic_underwriting.agents.enrichment import EnrichmentStep
 from agentic_underwriting.agents.intake import IntakeDraft
 from agentic_underwriting.contracts.application import RawApplication
-from agentic_underwriting.contracts.case import CaseStatus
+from agentic_underwriting.contracts.case import CaseStatus, Stage
 from agentic_underwriting.contracts.enrichment import Lookup
 from agentic_underwriting.enrichment.mock import (
     MOCK_DATA_PATH,
@@ -13,9 +14,10 @@ from agentic_underwriting.enrichment.mock import (
     mock_lookups,
 )
 from agentic_underwriting.model.fake import FakeModel
-from agentic_underwriting.model.interface import ModelUnavailableError
+from agentic_underwriting.model.interface import ModelUnavailableError, TokenUsage
 from agentic_underwriting.pipeline import Pipeline
 from agentic_underwriting.state.memory import InMemoryStateManager
+from agentic_underwriting.tracing.tracer import InMemoryTraceStore
 
 CASE_ID = "case-001"
 
@@ -85,16 +87,29 @@ def _intake_reply(**answers: Any) -> IntakeDraft:
 ENRICHMENT_REPLY = EnrichmentStep(lookups=tuple(Lookup))
 
 
+USAGE = TokenUsage(input_tokens=100, output_tokens=20)
+
+
 @pytest.fixture
 def state():
     return InMemoryStateManager()
 
 
-def _pipeline(state: InMemoryStateManager, *replies: Any) -> Pipeline:
+@pytest.fixture
+def traces():
+    return InMemoryTraceStore()
+
+
+def _pipeline(
+    state: InMemoryStateManager,
+    *replies: Any,
+    traces: InMemoryTraceStore | None = None,
+) -> Pipeline:
     """A pipeline whose model gives the canned replies, in the order asked."""
     return Pipeline(
         state_manager=state,
-        model=FakeModel(*replies),
+        trace_store=traces or InMemoryTraceStore(),
+        model=FakeModel(*replies, usage=USAGE),
         lookups=mock_lookups(load_mock_data(MOCK_DATA_PATH)),
     )
 
@@ -165,6 +180,7 @@ def test_pipeline_resuming_a_finished_case_runs_nothing(state):
     model = FakeModel()
     idle = Pipeline(
         state_manager=state,
+        trace_store=InMemoryTraceStore(),
         model=model,
         lookups=mock_lookups(load_mock_data(MOCK_DATA_PATH)),
     )
@@ -176,3 +192,59 @@ def test_pipeline_resuming_a_finished_case_runs_nothing(state):
         3,
         [],
     )
+
+
+# ---------- The trace each step leaves ----------
+
+
+def test_pipeline_leaves_a_trace_for_each_step_with_its_token_usage(state, traces):
+    pipeline = _pipeline(state, _intake_reply(), ENRICHMENT_REPLY, traces=traces)
+
+    pipeline.submit(CASE_ID, RAW)
+
+    assert [
+        (trace.agent, trace.model_calls, trace.input_tokens, trace.output_tokens)
+        for trace in traces.traces(CASE_ID)
+    ] == [(Stage.INTAKE, 1, 100, 20), (Stage.ENRICHMENT, 1, 100, 20)]
+
+
+def test_pipeline_trace_holds_what_the_agent_was_given_and_what_it_returned(
+    state, traces
+):
+    pipeline = _pipeline(state, _intake_reply(), ENRICHMENT_REPLY, traces=traces)
+
+    saved = pipeline.submit(CASE_ID, RAW).model_dump(mode="json")
+
+    enrichment = traces.traces(CASE_ID)[1]
+    masked = {"full_name": "[redacted]", "street": "[redacted]"}
+    assert (enrichment.input, enrichment.output) == (
+        {"case_id": CASE_ID, "application": {**saved["application"], **masked}},
+        saved["enrichment"],
+    )
+
+
+def test_pipeline_traces_hold_no_name_street_or_free_text(state, traces):
+    notes = "Please call Alex after five."
+    pipeline = _pipeline(state, _intake_reply(), ENRICHMENT_REPLY, traces=traces)
+
+    pipeline.submit(CASE_ID, RAW.model_copy(update={"notes": notes}))
+
+    recorded = json.dumps(
+        [trace.model_dump(mode="json") for trace in traces.traces(CASE_ID)]
+    )
+    details = ("Alex Sample", "100 Example Street", notes)
+    assert [detail for detail in details if detail in recorded] == []
+
+
+def test_pipeline_failed_step_leaves_a_trace_that_names_the_error(state, traces):
+    pipeline = _pipeline(
+        state, _intake_reply(), ModelUnavailableError("down"), traces=traces
+    )
+
+    with pytest.raises(ModelUnavailableError):
+        pipeline.submit(CASE_ID, RAW)
+
+    assert [(trace.agent, trace.error) for trace in traces.traces(CASE_ID)] == [
+        (Stage.INTAKE, None),
+        (Stage.ENRICHMENT, "ModelUnavailableError: down"),
+    ]
