@@ -33,6 +33,7 @@ from agentic_underwriting.model.anthropic_adapter import (
 )
 from agentic_underwriting.model.interface import ModelError
 from agentic_underwriting.pipeline import Pipeline
+from agentic_underwriting.policy.rules import HO3_V2_PATH, load_rules
 from agentic_underwriting.state.postgres import (
     DATABASE_URL_SETTING,
     postgres_state_manager_from_environment,
@@ -61,6 +62,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
             trace_store=trace_store,
             model=anthropic_model_from_environment(),
             lookups=_lookups(),
+            rules=load_rules(HO3_V2_PATH),
         )
         try:
             if options.command == "run":
@@ -76,6 +78,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
 
     record = state_manager.get_case(case_id)
     print(f"Case {record.case_id}   status: {record.status.value}")
+    if record.recommendation is not None:
+        decision = record.recommendation.decision.value.upper()
+        print(f"Decision: {decision} ({record.recommendation.colour.value})")
     if stopped_by is not None:
         print(f"Stopped by {type(stopped_by).__name__}: {stopped_by}")
     print()

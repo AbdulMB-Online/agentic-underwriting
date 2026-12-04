@@ -4,7 +4,7 @@ A multi-agent pipeline that assesses HO-3 homeowners insurance applications. Fou
 
 ## Status
 
-The repository currently holds the project foundation (packaging, type checking, the test runner and continuous integration), the [state and memory design](docs/state-design.md), the contracts, the policy engine, the model adapter, the document reader, and all four agents: intake, enrichment, risk scoring and recommendation. Each agent can be called by itself. The case record and the state manager that stores it in PostgreSQL are in place. A [pipeline](#pipeline) connects intake and enrichment, and every step it runs is [traced](#tracing). Risk scoring and recommendation join the pipeline next, one at a time.
+The repository currently holds the project foundation (packaging, type checking, the test runner and continuous integration), the [state and memory design](docs/state-design.md), the contracts, the policy engine, the model adapter, the document reader, and all four agents: intake, enrichment, risk scoring and recommendation. Each agent can be called by itself. The case record and the state manager that stores it in PostgreSQL are in place. A [pipeline](#pipeline) connects all four agents and takes a case from a submitted application to an advisory decision, and every step it runs is [traced](#tracing).
 
 ## Policy engine
 
@@ -182,7 +182,7 @@ In PostgreSQL a case is one row in `cases`, with each agent's result stored as a
 
 ## Pipeline
 
-`Pipeline` runs a case through the agents, one stage after another. It is a LangGraph graph with one node for each stage. Today it connects intake and enrichment.
+`Pipeline` runs a case through the agents, one stage after another. It is a LangGraph graph with one node for each stage: intake, enrichment, risk scoring and recommendation. A case that has been through all four is `completed` and holds its decision.
 
 - **The graph carries only the case ID.** Each node reads the case record from the state manager, builds its agent's input from what earlier stages saved, runs the agent, and hands the result to the state manager to commit. The case record stays the single source of truth.
 - **Two entry points.** `submit(case_id, raw_application)` creates a case and runs it. `resume(case_id)` runs the stages a case has not finished.
@@ -215,10 +215,11 @@ uv run --env-file .env python -m agentic_underwriting.cli run playground/samples
 This runs the document through the pipeline against the real model and PostgreSQL, which makes a few small paid requests, and prints the trace:
 
 ```text
-Case case-20261204-124759-1111dc   status: enrichment_done
+Case four-agents-approve   status: completed
+Decision: APPROVE (green)
 
-[1] intake         ok         4,566 ms   1 model call   4,069 in / 826 out tokens   claude-sonnet-5-5
-    started 2026-12-04 12:47:59 UTC
+[1] intake         ok         4,278 ms   1 model call   4,069 in / 825 out tokens   claude-sonnet-5-5
+    started 2026-12-04 19:04:50 UTC
     input:
       {
         "document_text": "[redacted: 727 characters]"
@@ -232,10 +233,16 @@ Case case-20261204-124759-1111dc   status: enrichment_done
         ...
       }
 
-[2] enrichment     ok           774 ms   1 model call   1,003 in / 24 out tokens   claude-sonnet-5-5
+[2] enrichment     ok         1,029 ms   1 model call   1,003 in / 24 out tokens   claude-sonnet-5-5
     ...
 
-Total: 2 steps, 5,340 ms, 2 model calls, 5,072 in / 850 out tokens
+[3] risk_scoring   ok         2,786 ms   1 model call   1,699 in / 257 out tokens   claude-sonnet-5-5
+    ...
+
+[4] recommendation ok         2,638 ms   1 model call   1,410 in / 191 out tokens   claude-sonnet-5-5
+    ...
+
+Total: 4 steps, 10,732 ms, 4 model calls, 8,181 in / 1,297 out tokens
 ```
 
 | Command | What it does | Model call |
