@@ -5,9 +5,11 @@ import pytest
 
 from agentic_underwriting.agents.enrichment import EnrichmentStep
 from agentic_underwriting.agents.intake import IntakeDraft
+from agentic_underwriting.agents.risk_scoring import RiskExplanationDraft
 from agentic_underwriting.contracts.application import RawApplication
 from agentic_underwriting.contracts.case import CaseStatus, Stage
 from agentic_underwriting.contracts.enrichment import Lookup
+from agentic_underwriting.contracts.risk import RiskFactor
 from agentic_underwriting.enrichment.mock import (
     MOCK_DATA_PATH,
     load_mock_data,
@@ -16,6 +18,7 @@ from agentic_underwriting.enrichment.mock import (
 from agentic_underwriting.model.fake import FakeModel
 from agentic_underwriting.model.interface import ModelUnavailableError, TokenUsage
 from agentic_underwriting.pipeline import Pipeline
+from agentic_underwriting.policy.rules import HO3_V2_PATH, load_rules
 from agentic_underwriting.state.memory import InMemoryStateManager
 from agentic_underwriting.tracing.tracer import InMemoryTraceStore
 
@@ -85,7 +88,16 @@ def _intake_reply(**answers: Any) -> IntakeDraft:
 
 
 ENRICHMENT_REPLY = EnrichmentStep(lookups=tuple(Lookup))
-
+RISK_SCORING_REPLY = RiskExplanationDraft.model_validate(
+    {
+        "explanations": [
+            {"factor": factor, "text": f"About the {factor.value} score."}
+            for factor in RiskFactor
+        ]
+    }
+)
+# What the model answers at each stage, in the order the stages run.
+REPLIES = (_intake_reply(), ENRICHMENT_REPLY, RISK_SCORING_REPLY)
 
 USAGE = TokenUsage(input_tokens=100, output_tokens=20)
 
@@ -111,11 +123,12 @@ def _pipeline(
         trace_store=traces or InMemoryTraceStore(),
         model=FakeModel(*replies, usage=USAGE),
         lookups=mock_lookups(load_mock_data(MOCK_DATA_PATH)),
+        rules=load_rules(HO3_V2_PATH),
     )
 
 
-def test_pipeline_runs_intake_then_enrichment_and_saves_both(state):
-    pipeline = _pipeline(state, _intake_reply(), ENRICHMENT_REPLY)
+def test_pipeline_runs_every_stage_in_order_and_saves_each_result(state):
+    pipeline = _pipeline(state, *REPLIES)
 
     saved = pipeline.submit(CASE_ID, RAW).model_dump()
 
@@ -123,13 +136,14 @@ def test_pipeline_runs_intake_then_enrichment_and_saves_both(state):
         saved["status"],
         saved["application"]["state"],
         saved["enrichment"]["hazard"]["environmental_score"],
-    ) == (CaseStatus.ENRICHMENT_DONE, "NJ", 20)
+        saved["assessment"]["score"]["environmental"],
+    ) == (CaseStatus.RISK_SCORING_DONE, "NJ", 20, 20)
 
 
 def test_pipeline_hands_what_intake_produced_to_enrichment(state):
     # Intake reads the year built as 2015. The property record says 1998.
     # Enrichment can only report that difference if it was given intake's result.
-    pipeline = _pipeline(state, _intake_reply(year_built=2015), ENRICHMENT_REPLY)
+    pipeline = _pipeline(state, _intake_reply(year_built=2015), *REPLIES[1:])
 
     record = pipeline.submit(CASE_ID, RAW.model_copy(update={"year_built": "2015"}))
 
@@ -143,13 +157,33 @@ def test_pipeline_hands_what_intake_produced_to_enrichment(state):
     )
 
 
+def test_pipeline_hands_the_application_and_its_evidence_to_risk_scoring(state):
+    # The applicant declares 2015 and the record says 1998. Risk scoring can
+    # only score the older year in place of the declared one if it was given
+    # both intake's application and enrichment's evidence.
+    pipeline = _pipeline(state, _intake_reply(year_built=2015), *REPLIES[1:])
+
+    record = pipeline.submit(CASE_ID, RAW.model_copy(update={"year_built": "2015"}))
+
+    assert record.model_dump(mode="json")["assessment"]["adjustments"] == [
+        {
+            "question": "year_built",
+            "declared": 2015,
+            "scored": 1998,
+            "source": "mock_property_records",
+            "reason": "higher_risk_than_declared",
+        }
+    ]
+
+
 def test_pipeline_leaves_an_audit_event_for_each_step(state):
-    _pipeline(state, _intake_reply(), ENRICHMENT_REPLY).submit(CASE_ID, RAW)
+    _pipeline(state, *REPLIES).submit(CASE_ID, RAW)
 
     assert [event.stage for event in state.audit_trail(CASE_ID)] == [
         "created",
         "intake",
         "enrichment",
+        "risk_scoring",
     ]
 
 
@@ -166,52 +200,46 @@ def test_pipeline_resumes_at_the_step_after_the_last_one_saved(state):
     failing = _pipeline(state, _intake_reply(), ModelUnavailableError("down"))
     with pytest.raises(ModelUnavailableError):
         failing.submit(CASE_ID, RAW)
-    # Only the enrichment reply is on hand. If intake ran again, it would be
-    # handed a reply of the wrong kind and fail.
-    resumed = _pipeline(state, ENRICHMENT_REPLY)
+    # No intake reply is on hand. If intake ran again, it would be handed a
+    # reply of the wrong kind and fail.
+    resumed = _pipeline(state, *REPLIES[1:])
 
     record = resumed.resume(CASE_ID)
 
-    assert record.status is CaseStatus.ENRICHMENT_DONE
+    assert record.status is CaseStatus.RISK_SCORING_DONE
 
 
 def test_pipeline_resuming_a_finished_case_runs_nothing(state):
-    _pipeline(state, _intake_reply(), ENRICHMENT_REPLY).submit(CASE_ID, RAW)
-    model = FakeModel()
-    idle = Pipeline(
-        state_manager=state,
-        trace_store=InMemoryTraceStore(),
-        model=model,
-        lookups=mock_lookups(load_mock_data(MOCK_DATA_PATH)),
-    )
+    _pipeline(state, *REPLIES).submit(CASE_ID, RAW)
+    idle = _pipeline(state)
 
     record = idle.resume(CASE_ID)
 
-    assert (record.status, record.version, model.requests) == (
-        CaseStatus.ENRICHMENT_DONE,
-        3,
-        [],
-    )
+    assert (record.status, record.version) == (CaseStatus.RISK_SCORING_DONE, 4)
 
 
 # ---------- The trace each step leaves ----------
 
 
 def test_pipeline_leaves_a_trace_for_each_step_with_its_token_usage(state, traces):
-    pipeline = _pipeline(state, _intake_reply(), ENRICHMENT_REPLY, traces=traces)
+    pipeline = _pipeline(state, *REPLIES, traces=traces)
 
     pipeline.submit(CASE_ID, RAW)
 
     assert [
         (trace.agent, trace.model_calls, trace.input_tokens, trace.output_tokens)
         for trace in traces.traces(CASE_ID)
-    ] == [(Stage.INTAKE, 1, 100, 20), (Stage.ENRICHMENT, 1, 100, 20)]
+    ] == [
+        (Stage.INTAKE, 1, 100, 20),
+        (Stage.ENRICHMENT, 1, 100, 20),
+        (Stage.RISK_SCORING, 1, 100, 20),
+    ]
 
 
 def test_pipeline_trace_holds_what_the_agent_was_given_and_what_it_returned(
     state, traces
 ):
-    pipeline = _pipeline(state, _intake_reply(), ENRICHMENT_REPLY, traces=traces)
+    pipeline = _pipeline(state, *REPLIES, traces=traces)
 
     saved = pipeline.submit(CASE_ID, RAW).model_dump(mode="json")
 
@@ -227,7 +255,7 @@ def test_pipeline_traces_and_spans_hold_no_name_street_or_free_text(
     state, traces, spans
 ):
     notes = "Please call Alex after five."
-    pipeline = _pipeline(state, _intake_reply(), ENRICHMENT_REPLY, traces=traces)
+    pipeline = _pipeline(state, *REPLIES, traces=traces)
 
     pipeline.submit(CASE_ID, RAW.model_copy(update={"notes": notes}))
 
@@ -254,7 +282,7 @@ def test_pipeline_failed_step_leaves_a_trace_that_names_the_error(state, traces)
 
 
 def test_pipeline_agent_spans_sit_under_one_span_for_the_run(state, spans):
-    _pipeline(state, _intake_reply(), ENRICHMENT_REPLY).submit(CASE_ID, RAW)
+    _pipeline(state, *REPLIES).submit(CASE_ID, RAW)
 
     names = {span.context.span_id: span.name for span in spans()}
     assert [
@@ -263,5 +291,6 @@ def test_pipeline_agent_spans_sit_under_one_span_for_the_run(state, spans):
     ] == [
         ("intake", "underwriting_pipeline"),
         ("enrichment", "underwriting_pipeline"),
+        ("risk_scoring", "underwriting_pipeline"),
         ("underwriting_pipeline", None),
     ]
