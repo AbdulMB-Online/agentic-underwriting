@@ -78,6 +78,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
 
     record = state_manager.get_case(case_id)
     print(f"Case {record.case_id}   status: {record.status.value}")
+    if record.recommendation is not None:
+        decision = record.recommendation.decision.value.upper()
+        print(f"Decision: {decision} ({record.recommendation.colour.value})")
     if stopped_by is not None:
         print(f"Stopped by {type(stopped_by).__name__}: {stopped_by}")
     print()

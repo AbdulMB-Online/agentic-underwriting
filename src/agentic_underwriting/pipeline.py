@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 from agentic_underwriting.agents.enrichment import enrichment_agent
 from agentic_underwriting.agents.intake import intake_agent
+from agentic_underwriting.agents.recommendation import recommendation_agent
 from agentic_underwriting.agents.risk_scoring import risk_scoring_agent
 from agentic_underwriting.contracts import application as application_contract
 from agentic_underwriting.contracts.application import RawApplication
@@ -49,7 +50,12 @@ class Pipeline:
     """Runs one case at a time through the stages, saving after each one."""
 
     # The stages this pipeline runs, in order.
-    STAGES: tuple[Stage, ...] = (Stage.INTAKE, Stage.ENRICHMENT, Stage.RISK_SCORING)
+    STAGES: tuple[Stage, ...] = (
+        Stage.INTAKE,
+        Stage.ENRICHMENT,
+        Stage.RISK_SCORING,
+        Stage.RECOMMENDATION,
+    )
 
     def __init__(
         self,
@@ -69,6 +75,7 @@ class Pipeline:
             Stage.INTAKE: self._intake,
             Stage.ENRICHMENT: self._enrichment,
             Stage.RISK_SCORING: self._risk_scoring,
+            Stage.RECOMMENDATION: self._recommendation,
         }
         self._graph = self._build_graph()
 
@@ -151,3 +158,8 @@ class Pipeline:
         return risk_scoring_input, lambda model: risk_scoring_agent(
             risk_scoring_input, model=model, rules=self._rules
         )
+
+    def _recommendation(self, record: CaseRecord) -> Step:
+        assessment = record.assessment
+        assert assessment is not None
+        return assessment, lambda model: recommendation_agent(assessment, model=model)

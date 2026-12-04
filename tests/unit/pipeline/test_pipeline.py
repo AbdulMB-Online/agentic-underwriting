@@ -5,6 +5,7 @@ import pytest
 
 from agentic_underwriting.agents.enrichment import EnrichmentStep
 from agentic_underwriting.agents.intake import IntakeDraft
+from agentic_underwriting.agents.recommendation import RecommendationDraft
 from agentic_underwriting.agents.risk_scoring import RiskExplanationDraft
 from agentic_underwriting.contracts.application import RawApplication
 from agentic_underwriting.contracts.case import CaseStatus, Stage
@@ -96,8 +97,21 @@ RISK_SCORING_REPLY = RiskExplanationDraft.model_validate(
         ]
     }
 )
+# The reviewing model agrees to approve, so the rules alone settle each case.
+RECOMMENDATION_REPLY = RecommendationDraft.model_validate(
+    {
+        "decision": "approve",
+        "rationale": "Nothing in the case calls for a closer look.",
+        "next_actions": [],
+    }
+)
 # What the model answers at each stage, in the order the stages run.
-REPLIES = (_intake_reply(), ENRICHMENT_REPLY, RISK_SCORING_REPLY)
+REPLIES = (
+    _intake_reply(),
+    ENRICHMENT_REPLY,
+    RISK_SCORING_REPLY,
+    RECOMMENDATION_REPLY,
+)
 
 USAGE = TokenUsage(input_tokens=100, output_tokens=20)
 
@@ -127,7 +141,9 @@ def _pipeline(
     )
 
 
-def test_pipeline_runs_every_stage_in_order_and_saves_each_result(state):
+def test_pipeline_runs_every_stage_in_order_and_saves_each_result(
+    state, current_year_is_2026
+):
     pipeline = _pipeline(state, *REPLIES)
 
     saved = pipeline.submit(CASE_ID, RAW).model_dump()
@@ -137,7 +153,8 @@ def test_pipeline_runs_every_stage_in_order_and_saves_each_result(state):
         saved["application"]["state"],
         saved["enrichment"]["hazard"]["environmental_score"],
         saved["assessment"]["score"]["environmental"],
-    ) == (CaseStatus.RISK_SCORING_DONE, "NJ", 20, 20)
+        saved["recommendation"]["decision"],
+    ) == (CaseStatus.COMPLETED, "NJ", 20, 20, "approve")
 
 
 def test_pipeline_hands_what_intake_produced_to_enrichment(state):
@@ -176,6 +193,21 @@ def test_pipeline_hands_the_application_and_its_evidence_to_risk_scoring(state):
     ]
 
 
+def test_pipeline_hands_the_assessment_to_recommendation(state):
+    # The applicant and the record disagree on the year built. The rules can
+    # only refer the case for that, against a reviewer who would approve it,
+    # if recommendation was given the assessment that carries the difference.
+    pipeline = _pipeline(state, _intake_reply(year_built=2015), *REPLIES[1:])
+
+    record = pipeline.submit(CASE_ID, RAW.model_copy(update={"year_built": "2015"}))
+
+    recommendation = record.model_dump(mode="json")["recommendation"]
+    assert (recommendation["rule_decision"], recommendation["decision"]) == (
+        "refer",
+        "refer",
+    )
+
+
 def test_pipeline_leaves_an_audit_event_for_each_step(state):
     _pipeline(state, *REPLIES).submit(CASE_ID, RAW)
 
@@ -184,6 +216,7 @@ def test_pipeline_leaves_an_audit_event_for_each_step(state):
         "intake",
         "enrichment",
         "risk_scoring",
+        "recommendation",
     ]
 
 
@@ -206,7 +239,7 @@ def test_pipeline_resumes_at_the_step_after_the_last_one_saved(state):
 
     record = resumed.resume(CASE_ID)
 
-    assert record.status is CaseStatus.RISK_SCORING_DONE
+    assert record.status is CaseStatus.COMPLETED
 
 
 def test_pipeline_resuming_a_finished_case_runs_nothing(state):
@@ -215,7 +248,7 @@ def test_pipeline_resuming_a_finished_case_runs_nothing(state):
 
     record = idle.resume(CASE_ID)
 
-    assert (record.status, record.version) == (CaseStatus.RISK_SCORING_DONE, 4)
+    assert (record.status, record.version) == (CaseStatus.COMPLETED, 5)
 
 
 # ---------- The trace each step leaves ----------
@@ -233,6 +266,7 @@ def test_pipeline_leaves_a_trace_for_each_step_with_its_token_usage(state, trace
         (Stage.INTAKE, 1, 100, 20),
         (Stage.ENRICHMENT, 1, 100, 20),
         (Stage.RISK_SCORING, 1, 100, 20),
+        (Stage.RECOMMENDATION, 1, 100, 20),
     ]
 
 
@@ -292,5 +326,6 @@ def test_pipeline_agent_spans_sit_under_one_span_for_the_run(state, spans):
         ("intake", "underwriting_pipeline"),
         ("enrichment", "underwriting_pipeline"),
         ("risk_scoring", "underwriting_pipeline"),
+        ("recommendation", "underwriting_pipeline"),
         ("underwriting_pipeline", None),
     ]
