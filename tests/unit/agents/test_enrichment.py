@@ -7,7 +7,7 @@ import pytest
 from agentic_underwriting.agents.enrichment import (
     INSTRUCTIONS,
     MAX_STEPS,
-    EnrichmentStep,
+    TOOL_NAMES,
     enrichment_agent,
 )
 from agentic_underwriting.contracts.application import ConstructionType
@@ -26,7 +26,7 @@ from agentic_underwriting.contracts.enrichment import (
 )
 from agentic_underwriting.enrichment.lookups import Lookups
 from agentic_underwriting.enrichment.mock import MockData, mock_lookups
-from agentic_underwriting.model.fake import FakeModel
+from agentic_underwriting.model.fake import FakeModel, ToolCalls
 from agentic_underwriting.model.interface import ModelUnavailableError
 
 LOOKED_UP_AT = datetime(2026, 12, 3, 14, 0, tzinfo=UTC)
@@ -113,9 +113,16 @@ def _lookups(*unavailable: Lookup, **changed_data: Any) -> Lookups:
     )
 
 
-def _asks_for(*steps: tuple[Lookup, ...]) -> FakeModel:
-    """A model that asks for the given lookups, one group per step."""
-    return FakeModel(*(EnrichmentStep(lookups=step) for step in steps))
+def _asks_for(*rounds: tuple[Lookup, ...]) -> FakeModel:
+    """A model that calls the tools of the given lookups, one group per round."""
+    return FakeModel(
+        ToolCalls(*([TOOL_NAMES[lookup] for lookup in calls] for calls in rounds))
+    )
+
+
+def _told(model: FakeModel) -> list[tuple[str, str]]:
+    """Each tool the model called and what it was told, in order."""
+    return model.tool_runs[0].results
 
 
 def _gap(result: EnrichmentResult, lookup: Lookup) -> EvidenceGap:
@@ -161,14 +168,15 @@ def test_enrichment_agent_every_lookup_requested_returns_all_the_evidence(enrich
 
 
 def test_enrichment_agent_stops_asking_once_every_lookup_has_an_outcome(enrich):
-    model = _asks_for(EVERY_LOOKUP)
+    model = _asks_for(EVERY_LOOKUP, EVERY_LOOKUP)
 
     enrich(model)
 
-    assert len(model.requests) == 1
+    # The second round is never played: there are four calls, not eight.
+    assert len(_told(model)) == 4
 
 
-def test_enrichment_agent_lookups_spread_over_steps_return_all_the_evidence(enrich):
+def test_enrichment_agent_lookups_spread_over_rounds_return_all_the_evidence(enrich):
     model = _asks_for(
         (Lookup.ADDRESS,), (Lookup.HAZARD, Lookup.PROPERTY_RECORD, Lookup.CLAIMS)
     )
@@ -186,22 +194,30 @@ def test_enrichment_agent_lookups_spread_over_steps_return_all_the_evidence(enri
 # ---------- What the agent asks the model ----------
 
 
-def test_enrichment_agent_asks_the_model_for_the_next_step(enrich):
+def test_enrichment_agent_offers_the_model_one_tool_for_each_lookup(enrich):
     model = _asks_for(EVERY_LOOKUP)
 
     enrich(model)
 
-    assert [(asked.instructions, asked.output_type) for asked in model.requests] == [
-        (INSTRUCTIONS, EnrichmentStep)
+    assert [(run.instructions, run.tools) for run in model.tool_runs] == [
+        (
+            INSTRUCTIONS,
+            (
+                "address_lookup",
+                "property_record_lookup",
+                "hazard_lookup",
+                "claims_lookup",
+            ),
+        )
     ]
 
 
-def test_enrichment_agent_first_content_shows_what_can_run(enrich):
+def test_enrichment_agent_content_shows_what_can_run(enrich):
     model = _asks_for(EVERY_LOOKUP)
 
     enrich(model)
 
-    assert json.loads(model.requests[0].content) == {
+    assert json.loads(model.tool_runs[0].content) == {
         "inputs_available": {
             "full_name": True,
             "street": True,
@@ -212,40 +228,50 @@ def test_enrichment_agent_first_content_shows_what_can_run(enrich):
         },
         "lookups": {
             "address": {
+                "tool": "address_lookup",
                 "needs": ["street", "city", "state", "zip_code"],
                 "status": "not_run",
             },
-            "property_record": {"needs": ["street", "zip_code"], "status": "not_run"},
-            "hazard": {"needs": ["region_id"], "status": "not_run"},
+            "property_record": {
+                "tool": "property_record_lookup",
+                "needs": ["street", "zip_code"],
+                "status": "not_run",
+            },
+            "hazard": {
+                "tool": "hazard_lookup",
+                "needs": ["region_id"],
+                "status": "not_run",
+            },
             "claims": {
+                "tool": "claims_lookup",
                 "needs": ["full_name", "street", "zip_code"],
                 "status": "not_run",
             },
         },
-        "steps_left": MAX_STEPS,
+        "max_rounds": MAX_STEPS,
     }
 
 
-def test_enrichment_agent_later_content_shows_what_the_first_step_found(enrich):
-    model = _asks_for((Lookup.ADDRESS,), (Lookup.HAZARD,), ())
+def test_enrichment_agent_tells_the_model_how_each_lookup_ended(enrich):
+    model = _asks_for(EVERY_LOOKUP)
 
-    enrich(model)
+    enrich(model, _lookups(Lookup.CLAIMS, property_records=[]))
 
-    second = json.loads(model.requests[1].content)
-    assert (
-        second["inputs_available"]["region_id"],
-        second["lookups"]["address"]["status"],
-        second["steps_left"],
-    ) == (True, "found", MAX_STEPS - 1)
+    assert _told(model) == [
+        ("address_lookup", "found"),
+        ("property_record_lookup", "not_found"),
+        ("hazard_lookup", "found"),
+        ("claims_lookup", "unavailable"),
+    ]
 
 
-def test_enrichment_agent_content_holds_no_applicant_details(enrich):
+def test_enrichment_agent_shows_the_model_no_applicant_details(enrich):
     model = _asks_for(EVERY_LOOKUP)
 
     enrich(model)
 
-    content = model.requests[0].content
-    assert ("Alex Sample" in content, "100 Example Street" in content) == (False, False)
+    shown = model.tool_runs[0].content + json.dumps(_told(model))
+    assert ("Alex Sample" in shown, "100 Example Street" in shown) == (False, False)
 
 
 # ---------- Code decides what really runs ----------
@@ -261,21 +287,27 @@ def test_enrichment_agent_lookup_never_requested_is_reported_as_not_requested(en
     }
 
 
-def test_enrichment_agent_hazard_asked_with_the_address_runs_after_the_address(enrich):
-    result = enrich(_asks_for((Lookup.HAZARD, Lookup.ADDRESS), ()))
+def test_enrichment_agent_hazard_called_before_the_address_is_told_to_wait(enrich):
+    model = _asks_for((Lookup.HAZARD, Lookup.ADDRESS), ())
 
-    assert result.hazard == HAZARD
+    enrich(model)
+
+    assert _told(model)[0] == (
+        "hazard_lookup",
+        "cannot run yet: region_id is not known until address_lookup has found "
+        "the address",
+    )
 
 
-def test_enrichment_agent_hazard_asked_before_the_address_waits_for_it(enrich):
-    model = _asks_for((Lookup.HAZARD,), (Lookup.ADDRESS,), (Lookup.HAZARD,), ())
+def test_enrichment_agent_hazard_told_to_wait_runs_when_called_again(enrich):
+    model = _asks_for((Lookup.HAZARD, Lookup.ADDRESS), (Lookup.HAZARD,), ())
 
     result = enrich(model)
 
     assert result.hazard == HAZARD
 
 
-def test_enrichment_agent_lookup_asked_for_twice_runs_once(enrich):
+def test_enrichment_agent_lookup_called_twice_runs_once(enrich):
     lookups = _lookups()
     address = _Counted(lookups.address)
     counted = Lookups(
@@ -291,12 +323,12 @@ def test_enrichment_agent_lookup_asked_for_twice_runs_once(enrich):
     assert address.runs == 1
 
 
-def test_enrichment_agent_asks_the_model_no_more_than_the_step_limit(enrich):
-    model = _asks_for(*[(Lookup.HAZARD,)] * MAX_STEPS)
+def test_enrichment_agent_asks_the_model_no_more_than_the_round_limit(enrich):
+    model = _asks_for(*[(Lookup.HAZARD,)] * (MAX_STEPS + 2))
 
     enrich(model)
 
-    assert len(model.requests) == MAX_STEPS
+    assert len(_told(model)) == MAX_STEPS
 
 
 # ---------- A lookup that produces nothing ----------
@@ -319,6 +351,39 @@ def test_enrichment_agent_source_that_is_down_is_reported_as_unavailable(enrich)
         lookup=Lookup.CLAIMS,
         reason=GapReason.UNAVAILABLE,
         message="mock_claims_history is unavailable",
+    )
+
+
+class _Broken:
+    """A lookup with a fault of its own: it raises an error no source should."""
+
+    source = "mock_property_records"
+
+    def find(self, **inputs: str) -> Any:
+        raise KeyError(f"no parser for the record of {inputs['street']}")
+
+
+def test_enrichment_agent_lookup_that_fails_unexpectedly_is_a_gap_not_a_crash(enrich):
+    working = _lookups()
+    one_broken = Lookups(
+        address=working.address,
+        property_record=_Broken(),
+        hazard=working.hazard,
+        claims=working.claims,
+    )
+
+    result = enrich(_asks_for(EVERY_LOOKUP), one_broken)
+
+    # The gap names the kind of error and not its message, which can quote
+    # the applicant's details. The lookups after it still ran.
+    assert (_gap(result, Lookup.PROPERTY_RECORD), result.hazard, result.claims) == (
+        EvidenceGap(
+            lookup=Lookup.PROPERTY_RECORD,
+            reason=GapReason.UNAVAILABLE,
+            message="mock_property_records failed unexpectedly (KeyError)",
+        ),
+        HAZARD,
+        CLAIMS,
     )
 
 
@@ -347,11 +412,26 @@ def test_enrichment_agent_lookup_without_its_application_answer_is_missing_input
 def test_enrichment_agent_lookup_that_can_never_run_is_settled_without_the_model(
     enrich,
 ):
-    model = _asks_for((Lookup.ADDRESS, Lookup.PROPERTY_RECORD, Lookup.HAZARD))
+    everything_else = (Lookup.ADDRESS, Lookup.PROPERTY_RECORD, Lookup.HAZARD)
+    model = _asks_for(everything_else, (Lookup.CLAIMS,))
 
     enrich(model, full_name=None)
 
-    assert len(model.requests) == 1
+    # The claims lookup can never run, so the work is finished after one
+    # round and the model is not asked again.
+    assert [tool for tool, _ in _told(model)] == [
+        "address_lookup",
+        "property_record_lookup",
+        "hazard_lookup",
+    ]
+
+
+def test_enrichment_agent_with_nothing_that_can_run_does_not_ask_the_model(enrich):
+    never_asked = FakeModel()
+
+    enrich(never_asked, street=None)
+
+    assert never_asked.tool_runs == []
 
 
 def test_enrichment_agent_content_shows_a_lookup_that_can_never_run(enrich):
@@ -359,8 +439,8 @@ def test_enrichment_agent_content_shows_a_lookup_that_can_never_run(enrich):
 
     enrich(model, full_name=None)
 
-    first = json.loads(model.requests[0].content)
-    assert first["lookups"]["claims"]["status"] == "missing_input"
+    content = json.loads(model.tool_runs[0].content)
+    assert content["lookups"]["claims"]["status"] == "missing_input"
 
 
 def test_enrichment_agent_missing_input_gap_names_every_answer_that_is_missing(

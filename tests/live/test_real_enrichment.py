@@ -1,11 +1,11 @@
-"""Controlled calls to the real model, planning lookups for two cases.
+"""Controlled calls to the real model, which calls the lookup tools for two cases.
 
 Never part of CI. Each run makes a few small billable requests:
 
     uv run --env-file .env pytest -m "live and paid" -rP
 
 The lookups are the mocked sources with their shipped data, so only the
-model's planning is real here. The checks are on the structured result.
+model's tool calling is real here. The checks are on the structured result.
 """
 
 from typing import Any
@@ -70,8 +70,8 @@ def _application(**answers: Any) -> NormalizedApplication:
 def _enriched(
     application: NormalizedApplication, real_model: Any
 ) -> tuple[EnrichmentResult, int]:
-    """Run the agent and return its result with the number of model calls made."""
-    calls_before = len(real_model.replies)
+    """Run the agent and return its result with the number of model requests made."""
+    runs_before = len(real_model.replies)
     lookups = mock_lookups(load_mock_data(MOCK_DATA_PATH))
 
     result = enrichment_agent(
@@ -80,16 +80,15 @@ def _enriched(
         lookups=lookups,
     )
 
-    steps = real_model.replies[calls_before:]
-    for number, reply in enumerate(steps, start=1):
-        chosen = [lookup.value for lookup in reply.output.lookups]
-        usage = reply.usage
+    requests = 0
+    for run in real_model.replies[runs_before:]:
+        requests += run.requests
         print(
-            f"step {number}: {chosen} "
-            f"(tokens in {usage.input_tokens}, out {usage.output_tokens})"
+            f"run with tools: {run.requests} requests "
+            f"(tokens in {run.usage.input_tokens}, out {run.usage.output_tokens})"
         )
     print(result.model_dump_json(indent=2))
-    return result, len(steps)
+    return result, requests
 
 
 @pytest.fixture(scope="module")
@@ -131,10 +130,10 @@ def test_real_enrichment_agent_reports_no_discrepancy_for_matching_answers(
     assert result.discrepancies == ()
 
 
-def test_real_enrichment_agent_finishes_within_two_model_calls(complete_case):
-    _, model_calls = complete_case
+def test_real_enrichment_agent_finishes_within_two_model_requests(complete_case):
+    _, model_requests = complete_case
 
-    assert model_calls <= 2
+    assert model_requests <= 2
 
 
 # ---------- One lookup cannot run ----------

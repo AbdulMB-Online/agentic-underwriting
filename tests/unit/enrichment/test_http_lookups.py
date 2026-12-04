@@ -13,7 +13,7 @@ import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
-from agentic_underwriting.agents.enrichment import EnrichmentStep, enrichment_agent
+from agentic_underwriting.agents.enrichment import TOOL_NAMES, enrichment_agent
 from agentic_underwriting.contracts.application import ConstructionType
 from agentic_underwriting.contracts.enrichment import (
     AddressEvidence,
@@ -31,7 +31,7 @@ from agentic_underwriting.enrichment.http_lookups import (
 from agentic_underwriting.enrichment.lookups import LookupUnavailableError, Lookups
 from agentic_underwriting.enrichment.mock import MockData
 from agentic_underwriting.enrichment.mock_server import create_app
-from agentic_underwriting.model.fake import FakeModel
+from agentic_underwriting.model.fake import FakeModel, ToolCalls
 
 LOOKED_UP_AT = datetime(2026, 12, 3, 14, 0, tzinfo=UTC)
 
@@ -163,7 +163,7 @@ def test_http_lookup_source_that_is_down_raises_unavailable(lookup):
 def test_http_lookups_give_the_agent_the_same_evidence_as_the_in_process_mocks(
     make_application,
 ):
-    model = FakeModel(EnrichmentStep(lookups=tuple(Lookup)))
+    model = FakeModel(ToolCalls([TOOL_NAMES[lookup] for lookup in Lookup]))
     enrichment_input = EnrichmentInput(
         case_id="case-001", application=make_application()
     )

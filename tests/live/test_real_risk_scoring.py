@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from agentic_underwriting.agents.enrichment import EnrichmentStep, enrichment_agent
+from agentic_underwriting.agents.enrichment import TOOL_NAMES, enrichment_agent
 from agentic_underwriting.agents.risk_scoring import risk_scoring_agent
 from agentic_underwriting.contracts.application import NormalizedApplication
 from agentic_underwriting.contracts.enrichment import EnrichmentInput, Lookup
@@ -27,7 +27,7 @@ from agentic_underwriting.enrichment.mock import (
     load_mock_data,
     mock_lookups,
 )
-from agentic_underwriting.model.fake import FakeModel
+from agentic_underwriting.model.fake import FakeModel, ToolCalls
 from agentic_underwriting.policy.rules import HO3_V2_PATH, load_rules
 
 pytestmark = [pytest.mark.live, pytest.mark.slow, pytest.mark.paid]
@@ -83,7 +83,7 @@ def _assessed(answers: dict[str, Any], real_model: Any) -> RiskAssessment:
     # Enrichment is run with a fake model here: this check is about scoring.
     enrichment = enrichment_agent(
         EnrichmentInput(case_id="live-check", application=application),
-        model=FakeModel(EnrichmentStep(lookups=tuple(Lookup))),
+        model=FakeModel(ToolCalls([TOOL_NAMES[lookup] for lookup in Lookup])),
         lookups=mock_lookups(load_mock_data(MOCK_DATA_PATH)),
     )
 

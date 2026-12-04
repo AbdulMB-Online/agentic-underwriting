@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 
-from agentic_underwriting.agents.enrichment import EnrichmentStep
+from agentic_underwriting.agents.enrichment import TOOL_NAMES
 from agentic_underwriting.agents.intake import IntakeDraft
 from agentic_underwriting.agents.recommendation import RecommendationDraft
 from agentic_underwriting.agents.risk_scoring import RiskExplanationDraft
@@ -17,7 +17,7 @@ from agentic_underwriting.enrichment.mock import (
     load_mock_data,
     mock_lookups,
 )
-from agentic_underwriting.model.fake import FakeModel
+from agentic_underwriting.model.fake import FakeModel, ToolCalls
 from agentic_underwriting.model.interface import ModelUnavailableError, TokenUsage
 from agentic_underwriting.pipeline import Pipeline
 from agentic_underwriting.policy.rules import HO3_V2_PATH, load_rules
@@ -89,7 +89,8 @@ def _intake_reply(**answers: Any) -> IntakeDraft:
     )
 
 
-ENRICHMENT_REPLY = EnrichmentStep(lookups=tuple(Lookup))
+# The model calls every lookup tool in its first round.
+ENRICHMENT_REPLY = ToolCalls([TOOL_NAMES[lookup] for lookup in Lookup])
 RISK_SCORING_REPLY = RiskExplanationDraft.model_validate(
     {
         "explanations": [
@@ -335,6 +336,43 @@ def test_pipeline_trace_has_no_tool_call_for_a_lookup_that_never_ran(state, trac
         ("property_record", "not_found"),
         ("claims", "not_found"),
     ]
+
+
+class _BrokenLookup:
+    """A lookup that raises an error whose message quotes what it was given."""
+
+    source = "mock_property_records"
+
+    def find(self, **inputs: str) -> Any:
+        raise RuntimeError(f"no parser for the record of {inputs['street']}")
+
+
+def test_pipeline_lookup_that_fails_unexpectedly_is_contained_and_leaks_nothing(
+    state, traces, spans
+):
+    working = mock_lookups(load_mock_data(MOCK_DATA_PATH))
+    one_broken = Lookups(
+        address=working.address,
+        property_record=_BrokenLookup(),
+        hazard=working.hazard,
+        claims=working.claims,
+    )
+    pipeline = _pipeline(state, *REPLIES, traces=traces, lookups=one_broken)
+
+    record = pipeline.submit(CASE_ID, RAW)
+
+    enrichment = traces.traces(CASE_ID)[1]
+    recorded = json.dumps(
+        [trace.model_dump(mode="json") for trace in traces.traces(CASE_ID)]
+        + [dict(span.attributes) for span in spans()]
+        + [dict(event.attributes or {}) for span in spans() for event in span.events]
+        + [span.status.description for span in spans()]
+    )
+    assert (
+        record.status,
+        [(call.tool, call.outcome) for call in enrichment.tool_calls][1],
+        "100 Example Street" in recorded,
+    ) == (CaseStatus.COMPLETED, ("property_record", "unavailable"), False)
 
 
 def test_pipeline_failed_step_leaves_a_trace_that_names_the_error(state, traces):
