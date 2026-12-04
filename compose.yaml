@@ -1,0 +1,40 @@
+# Local services for development.
+#
+#   docker compose up -d      start PostgreSQL in the background
+#   docker compose down       stop it (the data is kept)
+#   docker compose down -v    stop it and delete the data
+#
+# The user name and password below are for this local container only. They
+# protect nothing else and are not secrets.
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: underwriting
+      POSTGRES_PASSWORD: underwriting
+      POSTGRES_DB: underwriting
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    configs:
+      # Run once, when the data volume is first created.
+      - source: postgres_init
+        target: /docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U underwriting -d underwriting"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  postgres_data:
+
+configs:
+  # A second database for the integration tests, so a test run never touches
+  # the cases in the main one. It is written here, and not in a file of its
+  # own, so that Docker needs no access to the project folder.
+  postgres_init:
+    content: |
+      CREATE DATABASE underwriting_test;

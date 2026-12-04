@@ -4,7 +4,7 @@ A multi-agent pipeline that assesses HO-3 homeowners insurance applications. Fou
 
 ## Status
 
-The repository currently holds the project foundation (packaging, type checking, the test runner and continuous integration), the [state and memory design](docs/state-design.md), the contracts, the policy engine, the model adapter, the document reader, and all four agents: intake, enrichment, risk scoring and recommendation. Each agent can be called by itself. The pipeline that connects them arrives in a later pull request.
+The repository currently holds the project foundation (packaging, type checking, the test runner and continuous integration), the [state and memory design](docs/state-design.md), the contracts, the policy engine, the model adapter, the document reader, and all four agents: intake, enrichment, risk scoring and recommendation. Each agent can be called by itself. The case record and the state manager that stores it in PostgreSQL are in place. The pipeline that connects the agents arrives in a later pull request.
 
 ## Policy engine
 
@@ -162,6 +162,24 @@ What counts against a case under the rules:
 | A risk band of very high, with something else also against the case | Refer |
 | A risk band of very high, with nothing else against the case | Decline |
 
+## State management
+
+One case record is the source of truth for a case. Agents never touch storage: each result is handed to a state manager, which checks it and commits it.
+
+- **Case record.** The submitted application, each agent's result, a status and a version. A result is added once, in order, and never changed afterwards.
+- **One writer.** The state manager is the only code that writes a case. Three rules hold for every write:
+
+| Rule | How it is enforced |
+|---|---|
+| A result and its audit event are saved together or not at all | One database transaction |
+| Two writers cannot overwrite each other | A write names the version it read. If the case has moved on, the write is refused. |
+| A stage cannot run out of order or twice | The stage must be the next one for the case |
+
+- **Audit trail.** Every write adds one event: what happened, when, and a short summary with no applicant details.
+- **Two implementations behind one interface.** `PostgresStateManager` stores cases in PostgreSQL. `InMemoryStateManager` keeps them in memory for unit tests. One test suite runs against both, so they cannot drift apart.
+
+In PostgreSQL a case is one row in `cases`, with each agent's result stored as a JSON document in its own column, and its events are rows in `audit_events`. The tables are defined in `src/agentic_underwriting/state/schema.sql`.
+
 ## Model access
 
 Every model call goes through one narrow interface, `Model.generate(instructions, content, output_type)`, which returns an answer already in the requested shape together with the token counts.
@@ -173,6 +191,7 @@ Every model call goes through one narrow interface, `Model.generate(instructions
 ## Requirements
 
 - [uv](https://docs.astral.sh/uv/), which installs Python 3.12 and the project dependencies.
+- [Docker](https://www.docker.com/), to run PostgreSQL. The unit tests do not need it.
 
 ## Setup
 
@@ -180,15 +199,25 @@ Every model call goes through one narrow interface, `Model.generate(instructions
 uv sync
 ```
 
-A real model call needs two settings. Copy `.env.example` to `.env` and fill them in. The `.env` file is git-ignored.
+Start the database:
+
+```bash
+docker compose up -d
+```
+
+This runs PostgreSQL 17 in a container with two databases: `underwriting` for case records and `underwriting_test` for the integration tests. `docker compose down` stops it and keeps the data.
+
+Copy `.env.example` to `.env` and fill in the key. The `.env` file is git-ignored.
 
 | Setting | Purpose |
 |---|---|
 | `ANTHROPIC_API_KEY` | Key for the Anthropic API |
 | `ANTHROPIC_MODEL` | The model every agent calls, `claude-sonnet-5-5` |
 | `MOCK_SERVICES_URL` | Address of the mock server, `http://localhost:8600`. Leave it empty to answer the enrichment lookups in-process. |
+| `DATABASE_URL` | Address of the database that holds the case records |
+| `TEST_DATABASE_URL` | Address of the separate database the integration tests use, which they empty on each run |
 
-The checks below need none of them.
+The database user name and password are the local ones from `compose.yaml` and protect nothing but that container. The type check and the unit tests need none of these settings.
 
 ## Checks
 
@@ -197,13 +226,15 @@ uv run mypy
 uv run pytest -m "not integration and not slow and not eval and not paid and not live"
 ```
 
-The integration tests start the mock server on a local port and run the enrichment agent against it over HTTP. They need no key and reach nothing outside the machine:
+The integration tests start the mock server on a local port and run the enrichment agent against it over HTTP, and they run the state manager suite against PostgreSQL. They need the database running, no key, and reach nothing outside the machine:
 
 ```bash
-uv run pytest -m "integration and not eval and not paid and not live"
+uv run --env-file .env pytest -m "integration and not eval and not paid and not live"
 ```
 
-GitHub Actions runs all three commands on every pull request to `main`.
+Without `TEST_DATABASE_URL` the database tests are skipped with a reason.
+
+GitHub Actions runs all three commands on every pull request to `main`, with its own PostgreSQL service for the integration tests.
 
 The live checks call the real model through the adapter. For the intake agent they send one typed submission, one uploaded document, and the same document with an instruction planted in it. For the enrichment agent they plan the lookups for two cases against the mocked sources. For the risk scoring agent they explain two computed scores. For the recommendation agent they review three assessed cases. They are never part of continuous integration, and each run makes a handful of small paid requests:
 
@@ -243,11 +274,14 @@ The page holds no rules of its own and is a developer aid. Streamlit is installe
 | `src/agentic_underwriting/documents/` | The reader that gets text out of an uploaded file |
 | `src/agentic_underwriting/enrichment/` | The lookup interfaces, the mocked sources, the mock server, the HTTP lookups and the made-up data |
 | `src/agentic_underwriting/agents/` | The agents, each callable on its own |
+| `src/agentic_underwriting/state/` | The state manager, in memory and in PostgreSQL, and the table definitions |
 | `playground/app.py` | Page for trying an application by hand |
 | `playground/samples/` | Sample documents to upload in the playground |
 | `docs/state-design.md` | State and memory design |
 | `tests/unit/` | Fast tests that need no network or infrastructure |
 | `tests/integration/` | Tests that start the mock server on a local port |
+| `tests/state/` | One suite run against every state manager: in memory as a unit test, PostgreSQL as an integration test |
+| `compose.yaml` | Starts PostgreSQL in Docker |
 | `tests/live/` | Checks that call the real model; run by hand only |
 | `.env.example` | The settings a real model call needs, without values |
 | `.github/workflows/ci.yml` | Continuous integration workflow |

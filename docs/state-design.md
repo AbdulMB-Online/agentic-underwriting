@@ -86,6 +86,22 @@ If a model output fails validation, the case is referred to a human. It is never
 - Checkpoints hold progress, never business data. After a restart they are reconciled with the case record so a committed stage does not run twice.
 - Redis only speeds up lookups. If it is unavailable, the lookup goes to the source.
 
+## What is built so far
+
+The design above is the target. This is what exists in the code today.
+
+| Part of the design | State |
+|---|---|
+| Case record, with a version on every write | Built |
+| State manager as the only writer, with stage order and stale-write checks | Built |
+| Audit events in the same transaction as the stage result | Built, in PostgreSQL |
+| PostgreSQL as the source of truth | Built. Each stage result is a JSON document in its own column. |
+| In-memory state manager for unit tests | Built. One test suite runs against both. |
+| Orchestrator and read-only projections | Arrives with the pipeline |
+| LangGraph checkpoints | Arrives with the pipeline |
+| Traces | Arrives with the pipeline |
+| Redis cache | On hold. The lookups are local mocks, so there is nothing slow to cache. |
+
 ## Memory rules
 
 - **One case per context.** An agent's input holds a single case. Nothing learned from one applicant is reused for another.
