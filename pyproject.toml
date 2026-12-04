@@ -5,8 +5,12 @@ description = "Multi-agent HO-3 homeowners underwriting pipeline"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "anthropic>=2.16.0",
+    "arize-phoenix-otel>=0.17.3",
     "fastapi>=0.165.1",
     "httpx2>=2.17.1",
+    "langgraph>=1.2.25",
+    "openinference-instrumentation-anthropic>=3.4.0",
+    "opentelemetry-api>=1.45.3",
     "psycopg[binary]>=3.3.9",
     "pydantic>=2.14.4",
     "pypdf>=7.2.0",

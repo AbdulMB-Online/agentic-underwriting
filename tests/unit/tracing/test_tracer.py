@@ -1,0 +1,135 @@
+import json
+from collections.abc import Callable
+from datetime import UTC, datetime
+
+import pytest
+from opentelemetry.trace import StatusCode
+from pydantic import BaseModel
+
+from agentic_underwriting.contracts.case import Stage
+from agentic_underwriting.contracts.trace import StepTrace
+from agentic_underwriting.model.fake import FakeModel
+from agentic_underwriting.model.interface import (
+    Model,
+    ModelUnavailableError,
+    TokenUsage,
+)
+from agentic_underwriting.tracing.tracer import InMemoryTraceStore, trace_step
+
+NOW = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
+CASE_ID = "case-001"
+USAGE = TokenUsage(input_tokens=100, output_tokens=20)
+
+
+class _Note(BaseModel):
+    text: str
+
+
+def _ask(times: int) -> Callable[[Model], _Note]:
+    """A step that asks the model this many times and returns the last answer."""
+
+    def step(model: Model) -> _Note:
+        for _ in range(times):
+            reply = model.generate(instructions="i", content="c", output_type=_Note)
+        return reply.output
+
+    return step
+
+
+def _trace_step(model: Model, step: Callable[[Model], _Note]) -> StepTrace:
+    """Run one step with a fixed clock and a timer that reads 10.0 then 10.25."""
+    store = InMemoryTraceStore()
+    readings = iter((10.0, 10.25))
+    try:
+        trace_step(
+            store,
+            case_id=CASE_ID,
+            agent=Stage.INTAKE,
+            agent_input=_Note(text="asked"),
+            model=model,
+            step=step,
+            clock=lambda: NOW,
+            timer=lambda: next(readings),
+        )
+    except ModelUnavailableError:
+        pass
+    (trace,) = store.traces(CASE_ID)
+    return trace
+
+
+def test_trace_step_records_the_agent_its_input_output_duration_and_tokens():
+    model = FakeModel(_Note(text="answered"), usage=USAGE, model="some-model")
+
+    trace = _trace_step(model, _ask(1))
+
+    assert trace == StepTrace(
+        case_id=CASE_ID,
+        agent=Stage.INTAKE,
+        started_at=NOW,
+        duration_ms=250.0,
+        input={"text": "asked"},
+        output={"text": "answered"},
+        error=None,
+        model="some-model",
+        model_calls=1,
+        input_tokens=100,
+        output_tokens=20,
+    )
+
+
+def test_trace_step_adds_up_the_tokens_of_every_model_call_in_the_step():
+    model = FakeModel(_Note(text="first"), _Note(text="second"), usage=USAGE)
+
+    trace = _trace_step(model, _ask(2))
+
+    assert (trace.model_calls, trace.input_tokens, trace.output_tokens) == (2, 200, 40)
+
+
+def test_trace_step_records_a_failed_step_with_its_error_and_what_it_had_used():
+    model = FakeModel(_Note(text="first"), ModelUnavailableError("down"), usage=USAGE)
+
+    trace = _trace_step(model, _ask(2))
+
+    assert (trace.output, trace.error, trace.model_calls, trace.input_tokens) == (
+        None,
+        "ModelUnavailableError: down",
+        2,
+        100,
+    )
+
+
+def test_trace_step_passes_on_the_error_of_a_failed_step():
+    model = FakeModel(ModelUnavailableError("down"))
+
+    with pytest.raises(ModelUnavailableError):
+        trace_step(
+            InMemoryTraceStore(),
+            case_id=CASE_ID,
+            agent=Stage.INTAKE,
+            agent_input=_Note(text="asked"),
+            model=model,
+            step=_ask(1),
+        )
+
+
+# ---------- The OpenTelemetry span of a step, which is what Phoenix shows ----------
+
+
+def test_trace_step_span_carries_the_agent_the_case_and_the_input_and_output(spans):
+    _trace_step(FakeModel(_Note(text="answered")), _ask(1))
+
+    (span,) = spans()
+    assert (
+        span.name,
+        span.attributes["openinference.span.kind"],
+        span.attributes["session.id"],
+        json.loads(span.attributes["input.value"]),
+        json.loads(span.attributes["output.value"]),
+    ) == ("intake", "AGENT", CASE_ID, {"text": "asked"}, {"text": "answered"})
+
+
+def test_trace_step_span_of_a_failed_step_is_marked_as_an_error(spans):
+    _trace_step(FakeModel(ModelUnavailableError("down")), _ask(1))
+
+    (span,) = spans()
+    assert span.status.status_code is StatusCode.ERROR

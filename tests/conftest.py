@@ -3,6 +3,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from agentic_underwriting.contracts import application as application_contract
 from agentic_underwriting.contracts.application import (
@@ -166,3 +170,20 @@ def make_risk_assessment(
         )
 
     return _make
+
+
+@pytest.fixture(scope="session")
+def span_exporter():
+    """Collects every OpenTelemetry span the code under test produces."""
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    trace.set_tracer_provider(provider)
+    return exporter
+
+
+@pytest.fixture
+def spans(span_exporter):
+    """Call it for the spans one test has produced, in the order they finished."""
+    span_exporter.clear()
+    return span_exporter.get_finished_spans
