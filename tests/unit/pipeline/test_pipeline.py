@@ -329,3 +329,16 @@ def test_pipeline_agent_spans_sit_under_one_span_for_the_run(state, spans):
         ("recommendation", "underwriting_pipeline"),
         ("underwriting_pipeline", None),
     ]
+
+
+def test_pipeline_span_ends_with_the_status_and_decision_of_the_case(
+    state, spans, current_year_is_2026
+):
+    _pipeline(state, *REPLIES).submit(CASE_ID, RAW)
+
+    run = spans()[-1]
+    assert json.loads(run.attributes["output.value"]) == {
+        "status": "completed",
+        "decision": "approve",
+        "colour": "green",
+    }

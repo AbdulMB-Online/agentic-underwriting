@@ -32,12 +32,21 @@ from agentic_underwriting.enrichment.lookups import Lookups
 from agentic_underwriting.model.interface import Model
 from agentic_underwriting.policy.rules import PolicyRules
 from agentic_underwriting.state.manager import StateManager
-from agentic_underwriting.tracing.spans import pipeline_span
+from agentic_underwriting.tracing.spans import pipeline_span, record_output
 from agentic_underwriting.tracing.tracer import TraceStore, trace_step
 
 # One stage, made ready for a case: the input its agent is given, and the
 # agent's work on that input once it is handed a model.
 Step = tuple[BaseModel, Callable[[Model], BaseModel]]
+
+
+def _outcome(record: CaseRecord) -> dict[str, str]:
+    """How a run left the case: how far it came and, once decided, the decision."""
+    outcome = {"status": record.status.value}
+    if record.recommendation is not None:
+        outcome["decision"] = record.recommendation.decision.value
+        outcome["colour"] = record.recommendation.colour.value
+    return outcome
 
 
 class PipelineState(TypedDict):
@@ -90,9 +99,11 @@ class Pipeline:
         An agent's error is passed on. Every stage that finished before it
         stays saved.
         """
-        with pipeline_span(case_id):
+        with pipeline_span(case_id) as span:
             self._graph.invoke({"case_id": case_id})
-        return self._state_manager.get_case(case_id)
+            record = self._state_manager.get_case(case_id)
+            record_output(span, _outcome(record))
+        return record
 
     def _build_graph(
         self,

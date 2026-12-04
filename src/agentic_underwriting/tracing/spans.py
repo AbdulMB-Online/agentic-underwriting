@@ -26,14 +26,16 @@ _tracer = trace.get_tracer("agentic_underwriting")
 
 
 @contextmanager
-def pipeline_span(case_id: str) -> Iterator[None]:
-    """The span for one run of a case. Agent spans opened inside it sit under it."""
+def pipeline_span(case_id: str) -> Iterator[Span]:
+    """The span for one run of a case. Agent spans opened inside it sit under it.
+
+    An error that passes through marks the run failed.
+    """
     with _tracer.start_as_current_span(
         PIPELINE_SPAN,
         attributes={_KIND: "CHAIN", _CASE: case_id, "input.value": case_id},
     ) as span:
-        yield
-        span.set_status(StatusCode.OK)
+        yield span
 
 
 @contextmanager
@@ -57,7 +59,7 @@ def agent_span(
 
 
 def record_output(span: Span, output: dict[str, Any]) -> None:
-    """Mark an agent's span as succeeded, with its already sanitised output."""
+    """Mark a span as succeeded, with an output that holds no applicant details."""
     span.set_attribute("output.value", json.dumps(output))
     span.set_attribute("output.mime_type", _JSON)
     span.set_status(StatusCode.OK)
