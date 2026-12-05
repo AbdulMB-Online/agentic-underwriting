@@ -10,7 +10,11 @@ from agentic_underwriting.agents.risk_scoring import (
     RiskExplanationDraft,
     risk_scoring_agent,
 )
-from agentic_underwriting.contracts.application import ConstructionType, TriState
+from agentic_underwriting.contracts.application import (
+    Condition,
+    ConstructionType,
+    TriState,
+)
 from agentic_underwriting.contracts.enrichment import (
     Discrepancy,
     PropertyEvidence,
@@ -209,6 +213,74 @@ def test_risk_scoring_agent_content_keeps_the_answer_of_an_assumed_part(case):
         inputs["safety"]["smoke_detectors"],
         inputs["safety"]["swimming_pool"],
     ) == ("unknown", "unknown", "unknown")
+
+
+def test_risk_scoring_agent_content_shows_what_each_input_scored_and_its_weight(case):
+    answers = {"roof_condition": Condition.FAIR, "known_damage": TriState.YES}
+    model = FakeModel(_notes())
+
+    _run(case(answers), model)
+
+    assert json.loads(model.requests[0].content)["input_scores"] == {
+        "structural": {
+            "roof": {"score": 50, "weight_percent": 35},
+            "electrical": {"score": 0, "weight_percent": 15},
+            "plumbing": {"score": 0, "weight_percent": 15},
+            "building_age": {"score": 0, "weight_percent": 15},
+            "known_damage": {"score": 100, "weight_percent": 20},
+        },
+        "environmental": {"environmental_score": {"score": 20, "weight_percent": 100}},
+        "claims": {"prior_claims_count_5yr": {"score": 0, "weight_percent": 100}},
+        "safety": {
+            "smoke_detectors": {"score": 0, "weight_percent": 40},
+            "swimming_pool": {"score": 0, "weight_percent": 60},
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        {
+            "roof_condition": Condition.FAIR,
+            "plumbing_condition": Condition.POOR,
+            "known_damage": TriState.YES,
+            "swimming_pool": TriState.YES,
+        },
+        # A blank roof year is scored from the year the home was built.
+        {"roof_replacement_year": None, "year_built": 2000},
+    ],
+    ids=["several_inputs_scored", "roof_year_taken_from_year_built"],
+)
+def test_risk_scoring_agent_input_scores_add_up_to_the_score_of_their_part(
+    case, answers
+):
+    model = FakeModel(_notes())
+
+    assessment = _run(case(answers), model)
+
+    def mixed(part: str) -> float:
+        inputs = json.loads(model.requests[0].content)["input_scores"][part]
+        weighted: float = sum(
+            scored["score"] * scored["weight_percent"] for scored in inputs.values()
+        )
+        return weighted / 100
+
+    # If the two ever disagree, the explanation would describe a score the
+    # rules did not give.
+    assert (mixed("structural"), mixed("safety")) == (
+        assessment.score.structural,
+        assessment.score.safety,
+    )
+
+
+def test_risk_scoring_agent_input_that_cannot_be_scored_has_no_input_score(case):
+    model = FakeModel(_notes())
+
+    _run(case({"known_damage": TriState.UNKNOWN}), model)
+
+    structural = json.loads(model.requests[0].content)["input_scores"]["structural"]
+    assert structural["known_damage"] == {"score": None, "weight_percent": 20}
 
 
 def test_risk_scoring_agent_content_holds_no_applicant_details(case):

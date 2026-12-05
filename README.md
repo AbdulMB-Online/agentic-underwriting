@@ -121,7 +121,7 @@ A source can be taken down or slowed when the server starts, so a caller meets a
 `risk_scoring_agent(risk_scoring_input, model=model, rules=rules)` assesses one case from its application and its evidence.
 
 - The policy engine computes everything that decides the case: which values are scored, the score, the eligibility findings and what is unanswered. That happens before the model is asked, and the model cannot change any of it.
-- The model then explains each of the four parts of the score in plain words for an underwriter. It is shown scores and the values behind them, not the applicant's name or address.
+- The model then explains each of the four parts of the score in plain words for an underwriter, in three to five sentences each: what drove it, which inputs added nothing, and what that means for the risk. It is shown the scores, the values behind them, and what each value scored and weighs under the rules, not the applicant's name or address.
 - Code checks that there is exactly one explanation for each part. Anything else is rejected as an invalid model answer.
 - The result carries the adjustments, and the discrepancies and gaps from enrichment, so the next agent has everything that was not taken at face value in one place.
 
@@ -142,7 +142,7 @@ A case is declined on its score only when nothing else is in doubt. If anything 
 Two parties decide, and the stricter one stands.
 
 - **The rules, in code.** Everything that counts against a case is already in its assessment. Each item is a reason, and the strictest outcome among them is the least strict decision the rules allow.
-- **The model, as reviewer.** It looks at the case as a whole and gives its own decision, approve or refer, with a rationale and next actions for the underwriter.
+- **The model, as reviewer.** It looks at the case as a whole and gives its own decision, approve or refer, with next actions for the underwriter and a rationale of five to eight sentences: the decision, what drove the score, and what the evidence confirmed or left open.
 
 | Rules allow | Model says | Decision |
 |---|---|---|
@@ -261,6 +261,7 @@ Total: 4 steps, 11,590 ms, 5 model calls, 10,249 in / 1,467 out tokens
 | `run DOCUMENT` | Runs a `.txt` or `.pdf` application as a new case and prints its trace. `--case-id` names the case. | Paid |
 | `resume CASE_ID` | Runs the stages a case has not finished and prints its trace | Paid |
 | `trace CASE_ID` | Prints the stored trace of a case | None |
+| `report CASE_ID ...` | Prints the cost and latency of the cases named: per case, on average, and by agent | None |
 
 The printed trace leaves out empty values and cuts long text. Add `--full` to see every input and output as recorded.
 
@@ -270,10 +271,35 @@ The same run can be browsed in [Arize Phoenix](https://arize.com/docs/phoenix), 
 
 - A run and its agent steps open OpenTelemetry spans. With `PHOENIX_COLLECTOR_ENDPOINT` set, `run` and `resume` send them to Phoenix. With it empty, nothing is sent.
 - An agent's span holds the same sanitised input and output as its trace.
-- The model-call spans come from an instrumentation library that watches the Anthropic SDK from outside, so the model adapter is unchanged. They carry the model, the timing and the token counts, and not the prompt or the answer.
+- The model-call spans come from an instrumentation library that watches the Anthropic SDK from outside, so the model adapter is unchanged. They always carry the model, the timing and the token counts.
+- What they carry of the prompt and the answer is a setting. With `PHOENIX_MODEL_CONTENT` empty, nothing. With `PHOENIX_MODEL_CONTENT=masked`, both are shown, including the tools the model called, with the applicant's name and street masked wherever they appear in the text. A run's spans are held until the run ends, when the name and street are known, and masked before any of them is sent. The content is shown only when both the name and the street are known: one that is not known cannot be masked, so the content is hidden.
+- Masking matches text: a spelling of the name that differs from the one on record is not caught, and a surname that is also an ordinary word is masked wherever that word appears. It suits synthetic data and a Phoenix on this machine.
 - The local Phoenix has no sign-in and does not report usage statistics. Its port is published to this machine only.
 
 The traces in PostgreSQL are the record of a run. Phoenix is a viewer on top of it.
+
+## Cost and latency
+
+Measured from the traces of nine real cases, three each of an approved, a declined and a referred application:
+
+| | Per case |
+|---|---|
+| Cost | $0.042 on average, at $2 input and $10 output per million tokens |
+| Time, start to finish | 14.7 seconds on average, from 13.3 to 15.6 seconds |
+| Model calls | 5 |
+
+- Intake is the largest step: 40% of the cost and 30% of the time.
+- Output tokens are 14% of the tokens and 46% of the cost.
+- Nearly all the time is the model. The lookups and the database together are under 1% of it.
+- A document at the 20,000-character limit raises a case to $0.052, because intake reads more. The other agents are unaffected.
+
+The pipeline suits an overnight batch, at about $42 to $52 per 1,000 cases depending on document length. In real time it suits "submit and wait", and not anything that must answer in a second or two. The full figures, the method and the reasoning are in [docs/cost-latency.md](docs/cost-latency.md).
+
+`report` prints these figures for any stored cases, and costs nothing to run:
+
+```bash
+uv run --env-file .env python -m agentic_underwriting.cli report CASE_ID CASE_ID
+```
 
 ## Model access
 
@@ -339,6 +365,7 @@ Everything in this README that starts with `uv run` still works directly on this
 | `MOCK_SERVICES_URL` | Address of the mock server, `http://localhost:8600`. Leave it empty to answer the enrichment lookups in-process. |
 | `DATABASE_URL` | Address of the database that holds the case records and traces |
 | `PHOENIX_COLLECTOR_ENDPOINT` | Address of Phoenix, `http://localhost:6006`. Leave it empty to send nothing to Phoenix. |
+| `PHOENIX_MODEL_CONTENT` | `masked` shows each model call's prompt and answer in Phoenix with the applicant's name and street masked. Leave it empty to send neither. |
 | `TEST_DATABASE_URL` | Address of the separate database the integration tests use, which they empty on each run |
 
 The database user name and password are the local ones from `compose.yaml` and protect nothing but that container. The type check and the unit tests need none of these settings.
@@ -407,6 +434,7 @@ The page holds no rules of its own and is a developer aid. Streamlit is installe
 | `playground/app.py` | Page for trying an application by hand |
 | `playground/samples/` | Sample documents to upload in the playground |
 | `docs/state-design.md` | State and memory design |
+| `docs/cost-latency.md` | Measured cost and latency, and what they mean for real-time and batch use |
 | `tests/unit/` | Fast tests that need no network or infrastructure |
 | `tests/integration/` | Tests that start the mock server on a local port |
 | `tests/state/` | One suite run against every state manager: in memory as a unit test, PostgreSQL as an integration test |

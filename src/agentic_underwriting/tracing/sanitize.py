@@ -65,3 +65,45 @@ def _sanitized_answer(key: str, value: Any) -> Any:
     if key in FREE_TEXT:
         return _length_only(value)
     return sanitized(value)
+
+
+# A part of a name shorter than this is not masked by itself: it would
+# blank out ordinary short words.
+_SHORTEST_NAME_PART = 3
+
+
+def identifying_values(value: Any) -> dict[str, set[str]]:
+    """The applicant's name with its parts, and the street, wherever they are nested.
+
+    These are the pieces of text to look for when identifying answers have to
+    be masked inside free text, where there is no field name to go by. They
+    are grouped by the answer they come from, so a caller can tell whether
+    each kind was found at all.
+    """
+    found: dict[str, set[str]] = {}
+
+    def add(kind: str, texts: set[str]) -> None:
+        found.setdefault(kind, set()).update(texts)
+
+    if isinstance(value, list):
+        for part in value:
+            for kind, texts in identifying_values(part).items():
+                add(kind, texts)
+    elif isinstance(value, dict):
+        for key, part in value.items():
+            if key in IDENTIFYING and isinstance(part, str) and part.strip():
+                add(key, {part.strip()})
+                if key == "full_name":
+                    add(
+                        key,
+                        {
+                            word
+                            for word in part.split()
+                            if len(word) >= _SHORTEST_NAME_PART
+                        },
+                    )
+            else:
+                for kind, texts in identifying_values(part).items():
+                    add(kind, texts)
+    return found
+
