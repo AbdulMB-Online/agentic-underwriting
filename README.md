@@ -437,13 +437,11 @@ Without `TEST_DATABASE_URL` the database tests are skipped with a reason.
 
 GitHub Actions runs all three commands on every pull request to `main`, with its own PostgreSQL service for the integration tests. A second job builds the image from the `Dockerfile` and starts the mock server and the playground from it, so an image that does not build or does not start fails the pull request.
 
-The live checks call the real model through the adapter. For the intake agent they send one typed submission, one uploaded document, and the same document with an instruction planted in it. For the enrichment agent they plan the lookups for two cases against the mocked sources. For the risk scoring agent they explain two computed scores. For the recommendation agent they review three assessed cases. A last check runs a whole case with the first model timing out, so the fallback model answers all four stages and runs the lookups. Each run makes a handful of small paid requests:
+The live checks call the real model through the adapter. For the intake agent they send one typed submission, one uploaded document, and the same document with an instruction planted in it. For the enrichment agent they plan the lookups for two cases against the mocked sources. For the risk scoring agent they explain two computed scores. For the recommendation agent they review three assessed cases. A last check runs a whole case with the first model timing out, so the fallback model answers all four stages and runs the lookups. They are never part of continuous integration, and each run makes a handful of small paid requests:
 
 ```bash
 uv run --env-file .env pytest -m "live and paid" -rP
 ```
-
-In GitHub Actions the `live-evals` job runs the same checks on every pull request to `main`, on `main` itself, and when the workflow is started by hand from the Actions tab. It is left out for a pull request from a fork, which cannot read the secrets. It reads two repository secrets, `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, and fails when either is not set, so a run that skipped every check cannot pass.
 
 ## Playground
 
@@ -496,6 +494,6 @@ The page holds no rules of its own and is a developer aid. Streamlit is installe
 | `Dockerfile` | Builds the one image the mock server, the playground and the command line run from |
 | `.dockerignore` | Lists the only files that may enter the image |
 | `compose.yaml` | Starts PostgreSQL, Phoenix, the mock server and the playground, and runs the command line |
-| `tests/live/` | Checks that call the real models; run by hand or by the `live-evals` job |
+| `tests/live/` | Checks that call the real models; run by hand only |
 | `.env.example` | The settings a real model call needs, without values |
 | `.github/workflows/ci.yml` | Continuous integration workflow |
