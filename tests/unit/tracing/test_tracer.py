@@ -3,6 +3,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 import pytest
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 from pydantic import BaseModel
 
@@ -15,6 +17,8 @@ from agentic_underwriting.model.interface import (
     TokenUsage,
     Tool,
 )
+from agentic_underwriting.tracing import redaction
+from agentic_underwriting.tracing.redaction import RedactingSpanProcessor
 from agentic_underwriting.tracing.tracer import InMemoryTraceStore, trace_step
 
 NOW = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
@@ -175,3 +179,41 @@ def test_trace_step_span_of_a_failed_step_is_marked_as_an_error(spans):
 
     (span,) = spans()
     assert span.status.status_code is StatusCode.ERROR
+
+
+# ---------- What a step tells the redactor ----------
+
+
+class _Person(BaseModel):
+    full_name: str | None = None
+    street: str | None = None
+
+
+def test_trace_step_notes_the_name_and_street_it_meets_for_the_run_in_progress(spans):
+    redactor = RedactingSpanProcessor(SimpleSpanProcessor(InMemorySpanExporter()))
+    redaction.activate(redactor)
+    model = FakeModel(_Person(full_name="Jamie Carter"))
+
+    def step(model: Model) -> _Person:
+        # The model's own reply names the applicant. The step returns nothing
+        # that does, as intake does when it empties a conflicting answer.
+        model.generate(instructions="i", content="{}", output_type=_Person)
+        return _Person()
+
+    try:
+        trace_step(
+            InMemoryTraceStore(),
+            case_id=CASE_ID,
+            agent=Stage.INTAKE,
+            agent_input=_Person(street="18 Monument Avenue"),
+            model=model,
+            step=step,
+        )
+    finally:
+        redaction.activate(None)
+
+    (span,) = spans()
+    assert redactor.remembered(span.context.trace_id) == {
+        "full_name": {"Jamie Carter", "Jamie", "Carter"},
+        "street": {"18 Monument Avenue"},
+    }

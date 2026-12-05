@@ -271,7 +271,9 @@ The same run can be browsed in [Arize Phoenix](https://arize.com/docs/phoenix), 
 
 - A run and its agent steps open OpenTelemetry spans. With `PHOENIX_COLLECTOR_ENDPOINT` set, `run` and `resume` send them to Phoenix. With it empty, nothing is sent.
 - An agent's span holds the same sanitised input and output as its trace.
-- The model-call spans come from an instrumentation library that watches the Anthropic SDK from outside, so the model adapter is unchanged. They carry the model, the timing and the token counts, and not the prompt or the answer.
+- The model-call spans come from an instrumentation library that watches the Anthropic SDK from outside, so the model adapter is unchanged. They always carry the model, the timing and the token counts.
+- What they carry of the prompt and the answer is a setting. With `PHOENIX_MODEL_CONTENT` empty, nothing. With `PHOENIX_MODEL_CONTENT=masked`, both are shown, including the tools the model called, with the applicant's name and street masked wherever they appear in the text. A run's spans are held until the run ends, when the name and street are known, and masked before any of them is sent. The content is shown only when both the name and the street are known: one that is not known cannot be masked, so the content is hidden.
+- Masking matches text: a spelling of the name that differs from the one on record is not caught, and a surname that is also an ordinary word is masked wherever that word appears. It suits synthetic data and a Phoenix on this machine.
 - The local Phoenix has no sign-in and does not report usage statistics. Its port is published to this machine only.
 
 The traces in PostgreSQL are the record of a run. Phoenix is a viewer on top of it.
@@ -363,6 +365,7 @@ Everything in this README that starts with `uv run` still works directly on this
 | `MOCK_SERVICES_URL` | Address of the mock server, `http://localhost:8600`. Leave it empty to answer the enrichment lookups in-process. |
 | `DATABASE_URL` | Address of the database that holds the case records and traces |
 | `PHOENIX_COLLECTOR_ENDPOINT` | Address of Phoenix, `http://localhost:6006`. Leave it empty to send nothing to Phoenix. |
+| `PHOENIX_MODEL_CONTENT` | `masked` shows each model call's prompt and answer in Phoenix with the applicant's name and street masked. Leave it empty to send neither. |
 | `TEST_DATABASE_URL` | Address of the separate database the integration tests use, which they empty on each run |
 
 The database user name and password are the local ones from `compose.yaml` and protect nothing but that container. The type check and the unit tests need none of these settings.

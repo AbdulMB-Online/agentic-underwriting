@@ -134,6 +134,7 @@ services:
       DATABASE_URL: postgresql://underwriting:underwriting@postgres:5432/underwriting
       MOCK_SERVICES_URL: http://mock-services:8600
       PHOENIX_COLLECTOR_ENDPOINT: http://phoenix:6006
+      PHOENIX_MODEL_CONTENT: ${PHOENIX_MODEL_CONTENT:-}
     depends_on:
       postgres:
         condition: service_healthy

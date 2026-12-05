@@ -26,6 +26,7 @@ from agentic_underwriting.model.interface import (
     Tool,
     ToolRunReply,
 )
+from agentic_underwriting.tracing.redaction import remember_identifying_values
 from agentic_underwriting.tracing.sanitize import sanitized
 from agentic_underwriting.tracing.spans import agent_span, record_output
 
@@ -89,6 +90,9 @@ class MeteredModel:
         reply = self._model.generate(
             instructions=instructions, content=content, output_type=output_type
         )
+        # The prompt and the reply can name the applicant even when the step's
+        # own result does not, so both are noted for masking.
+        remember_identifying_values(content, reply.output.model_dump(mode="json"))
         self.input_tokens += reply.usage.input_tokens
         self.output_tokens += reply.usage.output_tokens
         self.model = reply.model
@@ -143,7 +147,8 @@ def trace_step[Result: BaseModel](
     returned and its error is passed on. The trace is recorded either way.
     """
     metered = MeteredModel(model)
-    traced_input = sanitized(agent_input.model_dump(mode="json"))
+    given = agent_input.model_dump(mode="json")
+    traced_input = sanitized(given)
     traced_output: dict[str, Any] | None = None
     tool_calls: list[ToolCall] = []
     collecting = _tool_calls.set(tool_calls)
@@ -151,9 +156,12 @@ def trace_step[Result: BaseModel](
     started = timer()
     error: str | None = None
     with agent_span(case_id, agent.value, traced_input) as span:
+        remember_identifying_values(given)
         try:
             result = step(metered)
-            traced_output = sanitized(result.model_dump(mode="json"))
+            returned = result.model_dump(mode="json")
+            remember_identifying_values(returned)
+            traced_output = sanitized(returned)
             record_output(span, traced_output)
             return result
         except Exception as raised:

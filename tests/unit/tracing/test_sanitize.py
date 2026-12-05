@@ -1,4 +1,4 @@
-from agentic_underwriting.tracing.sanitize import sanitized
+from agentic_underwriting.tracing.sanitize import identifying_values, sanitized
 
 
 def test_sanitized_masks_the_name_and_street_wherever_they_are_nested():
@@ -64,4 +64,22 @@ def test_sanitized_masks_the_words_an_invalid_issue_quotes_and_nothing_else_in_i
             fixed_wording,
             about_the_document,
         ]
+    }
+
+
+def test_identifying_values_are_the_name_with_its_longer_parts_and_the_street():
+    document = {
+        "case_id": "case-001",
+        "application": {
+            "full_name": "Jo Ann Carter",
+            "street": "18 Monument Avenue",
+            "city": "Richmond",
+            "notes": None,
+        },
+    }
+
+    # "Jo" is too short to mask by itself: it would blank out ordinary words.
+    assert identifying_values(document) == {
+        "full_name": {"Jo Ann Carter", "Ann", "Carter"},
+        "street": {"18 Monument Avenue"},
     }
