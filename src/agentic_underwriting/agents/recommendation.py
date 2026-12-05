@@ -26,7 +26,7 @@ from agentic_underwriting.policy.decision import (
     stricter,
 )
 
-MAX_RATIONALE_CHARACTERS = 1200
+MAX_RATIONALE_CHARACTERS = 2000
 MAX_NEXT_ACTIONS = 5
 MAX_ACTION_CHARACTERS = 200
 
@@ -54,13 +54,20 @@ Review the case as a whole and return:
 you may still choose "refer" if, taken together, the case worries you: for example \
 several parts that are each acceptable but point the same way. When the rules \
 allow only "refer" or "decline", return "refer".
-- "rationale": three to five plain sentences for the underwriter that explain the \
-FINAL decision. When the rules allow only "decline", the final decision is a \
-decline: say that the application is declined and why. When the final decision is \
-"refer", say what a person needs to look at. When it is "approve", say why nothing \
-stands in the way. If you chose "refer" for a case the rules would approve, say \
-exactly what concerned you. Name every adjustment and every assumed value. Do not \
-write about what you are returning or about these instructions.
+- "rationale": five to eight plain sentences for the underwriter that explain the \
+FINAL decision, in this order:
+  1. The final decision and the reason for it. When the rules allow only \
+"decline", the final decision is a decline: say that the application is declined \
+and why. When the final decision is "refer", say what a person needs to look at. \
+When it is "approve", say why nothing stands in the way. If you chose "refer" for \
+a case the rules would approve, say exactly what concerned you.
+  2. What drove the score: the total, its band, and the parts that contributed \
+most, with the inputs behind them.
+  3. What the evidence confirmed and what it left open: each discrepancy, each \
+lookup that produced nothing, every adjustment and every assumed value, and any \
+unanswered question. If there is none of these, say that the declared answers \
+were confirmed.
+  Do not write about what you are returning or about these instructions.
 - "next_actions": up to five short, concrete actions for the underwriter that fit \
 the final decision, most important first. For a decline, these are the steps to \
 confirm the facts it rests on and to close the application. For each assumed or \

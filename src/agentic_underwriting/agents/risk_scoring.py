@@ -5,9 +5,10 @@ are scored, the score, the eligibility findings and what is unanswered. That
 happens before the model is asked, and the model cannot change any of it.
 
 The model then explains each part of the score in plain words for an
-underwriter. It is shown the scores and the values behind them, not the
-applicant's name or address. Code checks that there is exactly one
-explanation for each part of the score.
+underwriter. It is shown the scores, the values behind them, and what each
+value scored and weighs under the rules, not the applicant's name or
+address. Code checks that there is exactly one explanation for each part of
+the score.
 """
 
 import json
@@ -26,11 +27,22 @@ from agentic_underwriting.policy.assessment import (
     PolicyAssessment,
     assess,
 )
+from agentic_underwriting.contracts.application import NormalizedApplication
+from agentic_underwriting.contracts.enrichment import EnrichmentResult
 from agentic_underwriting.policy.rules import PolicyRules
-from agentic_underwriting.policy.scoring import RiskScore
+from agentic_underwriting.policy.scoring import (
+    RiskScore,
+    building_age_score,
+    claims_score,
+    condition_score,
+    known_damage_score,
+    roof_score,
+    smoke_detector_score,
+    swimming_pool_score,
+)
 
 # The longest explanation accepted for one part of the score.
-MAX_EXPLANATION_CHARACTERS = 600
+MAX_EXPLANATION_CHARACTERS = 1000
 
 INSTRUCTIONS = """\
 You explain a home insurance risk score to an underwriter. The score has already \
@@ -46,6 +58,11 @@ that part and the total could not be scored at all.
 - "score_as_declared": the same score using only what the applicant entered.
 - "weights": how much each part counts toward the total, in percent.
 - "scored_inputs": the values each part was scored from.
+- "input_scores": for each part, what each of its inputs scored, from 0 (no added \
+risk) to 100 (highest risk), and "weight_percent", that input's share of the part. \
+A part's score is its inputs' scores weighted by those shares. The roof is scored \
+as the higher of its age score and its condition score. A null score means that \
+input could not be scored from an answer or a record.
 - "adjustments": each value that was scored in place of what the applicant \
 entered, with the reason. "filled_blank" means the applicant left it empty and a \
 record supplied it. "higher_risk_than_declared" means a record disagreed with the \
@@ -57,9 +74,14 @@ the assumed middle value was used.
 was found. They are there for context.
 
 Return one explanation for each of the four parts: structural, environmental, \
-claims and safety. For each one:
-- Say in one to three plain sentences what drove that part of the score, naming \
-the inputs that mattered most.
+claims and safety. For each one, write three to five plain sentences:
+- Start with the part's score and how much the part counts toward the total.
+- Say which inputs drove it. Name the input that contributed most, with its \
+value, its score and its weight. If other inputs added nothing, name them. For a \
+part with a single input, say that it is the whole part and leave it at that.
+- Say in plain words what that means for the risk, for example that an older roof \
+or a prior claim raises it. Give the direction only, and no numbers that are not \
+in the document.
 - If an adjustment changed an input of that part, say so, and give both the \
 value the applicant entered and the value that was scored.
 - If an input of that part was assumed for a missing value, say which one, say \
@@ -148,6 +170,9 @@ def _content(
             "weights": rules.total_weights.model_dump(),
             "score": _score(computed.score),
             "score_as_declared": _score(computed.score_as_declared),
+            "input_scores": _input_scores(
+                scored, enrichment, risk_scoring_input.assessment_year, rules
+            ),
             "scored_inputs": {
                 "structural": {
                     "roof_age_years": age(scored.roof_replacement_year),
@@ -185,6 +210,77 @@ def _content(
         },
         indent=2,
     )
+
+
+def _input_scores(
+    scored: NormalizedApplication,
+    enrichment: EnrichmentResult,
+    assessment_year: int,
+    rules: PolicyRules,
+) -> dict[str, dict[str, dict[str, float | None]]]:
+    """What each input scored under the rules, and its share of its part.
+
+    These are the engine's own scoring functions applied to the values that
+    were scored, so the model explains the rules' arithmetic and does not
+    guess at it. An input that could not be scored has no score here.
+    """
+
+    def scored_as(score: float | None, weight: int) -> dict[str, float | None]:
+        return {"score": score, "weight_percent": weight}
+
+    structural, safety = rules.structural_weights, rules.safety_weights
+    hazard = enrichment.hazard
+    return {
+        "structural": {
+            "roof": scored_as(
+                roof_score(
+                    roof_replacement_year=scored.roof_replacement_year,
+                    roof_condition=scored.roof_condition,
+                    assessment_year=assessment_year,
+                    rules=rules,
+                ),
+                structural.roof,
+            ),
+            "electrical": scored_as(
+                condition_score(scored.electrical_condition, rules),
+                structural.electrical,
+            ),
+            "plumbing": scored_as(
+                condition_score(scored.plumbing_condition, rules), structural.plumbing
+            ),
+            "building_age": scored_as(
+                building_age_score(
+                    year_built=scored.year_built,
+                    assessment_year=assessment_year,
+                    rules=rules,
+                ),
+                structural.building_age,
+            ),
+            "known_damage": scored_as(
+                known_damage_score(scored.known_damage, rules),
+                structural.known_damage,
+            ),
+        },
+        "environmental": {
+            "environmental_score": scored_as(
+                None if hazard is None else hazard.environmental_score, 100
+            )
+        },
+        "claims": {
+            "prior_claims_count_5yr": scored_as(
+                claims_score(scored.prior_claims_count_5yr, rules), 100
+            )
+        },
+        "safety": {
+            "smoke_detectors": scored_as(
+                smoke_detector_score(scored.smoke_detectors, rules),
+                safety.smoke_detectors,
+            ),
+            "swimming_pool": scored_as(
+                swimming_pool_score(scored.swimming_pool, rules), safety.swimming_pool
+            ),
+        },
+    }
 
 
 def _score(score: RiskScore) -> dict[str, object]:
