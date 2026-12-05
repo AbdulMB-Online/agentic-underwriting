@@ -228,6 +228,8 @@ ESCALATED TO HUMAN REVIEW
 
 With `risk_scoring:2` in place of `risk_scoring:always`, the first two attempts fail, the third succeeds, and the case ends in a decision.
 
+If `OPENAI_API_KEY` is set, a step that loses all its attempts to Claude's service being unreachable gets one more attempt on a fallback model, OpenAI's `gpt-6.1-terra`, before its case is escalated.
+
 A data source that is down is handled inside the enrichment step: that lookup becomes a gap, the others still run, and the gap sends the case to a person. A command that cannot be carried out at all, for an unknown case or a database that cannot be reached, ends with one line and status 1, not a traceback.
 
 The rule, both runs in full, the audit trail of an escalated case and where the code is are in [docs/failure-handling.md](docs/failure-handling.md).
@@ -357,6 +359,7 @@ Every model call goes through one narrow interface with two methods.
 - The adapter checks why the model stopped before it reads the answer, and reports each failure as a named error: refused, cut off, invalid output, unavailable (worth trying again) or request rejected (a setup fault).
 - A reply that arrived but could not be used was still paid for, so its error carries what it cost. The adapter does not retry a request by itself: every retry belongs to the pipeline, where it is counted and traced.
 - `model/faults.py` is a model whose calls time out on purpose, used to demonstrate failure handling.
+- `model/openai_adapter.py` is a second adapter, the only module that imports the `openai` SDK. It puts an OpenAI model behind the same interface, as the fallback for when the first model cannot be reached.
 - `model/fake.py` is a stand-in that returns the answers it was handed, or plays a scripted run of tool calls. The unit tests use it, so they need no key and no network.
 
 ## Requirements
@@ -407,6 +410,8 @@ Everything in this README that starts with `uv run` still works directly on this
 |---|---|
 | `ANTHROPIC_API_KEY` | Key for the Anthropic API |
 | `ANTHROPIC_MODEL` | The model every agent calls, `claude-sonnet-5-5` |
+| `OPENAI_API_KEY` | Key for the OpenAI API, for the fallback model. Leave it empty to have no fallback. |
+| `OPENAI_MODEL` | The fallback model, `gpt-6.1-terra` |
 | `MOCK_SERVICES_URL` | Address of the mock server, `http://localhost:8600`. Leave it empty to answer the enrichment lookups in-process. |
 | `DATABASE_URL` | Address of the database that holds the case records and traces |
 | `PHOENIX_COLLECTOR_ENDPOINT` | Address of Phoenix, `http://localhost:6006`. Leave it empty to send nothing to Phoenix. |

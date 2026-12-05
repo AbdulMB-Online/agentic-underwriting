@@ -23,6 +23,37 @@ The first three are retried because another try can get past them: an outage end
 
 The policy is one small class, `RetryPolicy`, and the loop that applies it is `Pipeline._run_stage`.
 
+## A fallback model
+
+There can be a second model, from another service, for when the first cannot be reached. It is OpenAI's `gpt-6.1-terra`, behind the same model interface as Claude, and it is used when `OPENAI_API_KEY` is set.
+
+- **It is tried once, after the attempts on the first model.** A step that loses all three attempts to the first model's service being unreachable gets a fourth attempt on the fallback, straight away. If that fails too, the case is escalated.
+- **Only an outage uses it.** A refusal, a rejected request, a reply that is not usable or a fault in this code does not. Another service would fail the same way, or would hide a real problem.
+- **It is for the step, not the case.** The next stage goes back to the first model.
+- **The trace says which model answered,** and the cost report prices each model at its own rate.
+
+A real run, with risk scoring's calls to Claude made to time out:
+
+```text
+03:07:56  case demo-fallback: risk_scoring attempt 1 of 3 failed: ModelUnavailableError: the model service could not be reached (simulated timeout). Trying again in 1 second.
+03:07:57  case demo-fallback: risk_scoring attempt 2 of 3 failed: ModelUnavailableError: the model service could not be reached (simulated timeout). Trying again in 2 seconds.
+03:07:59  case demo-fallback: risk_scoring attempt 3 of 3 failed: ModelUnavailableError: the model service could not be reached (simulated timeout). Trying once more with the fallback model.
+03:08:03  case demo-fallback: risk_scoring succeeded on attempt 4, with the fallback model.
+
+Case demo-fallback   status: completed
+Decision: REFER (yellow)
+
+[5] risk_scoring   FAILED         1 ms   1 model call   0 in / 0 out tokens   no answer
+    attempt 3, started 2026-12-05 03:07:59 UTC
+[6] risk_scoring   ok         4,107 ms   1 model call   1,573 in / 267 out tokens   gpt-6.1-terra
+    attempt 4, started 2026-12-05 03:07:59 UTC
+[7] recommendation ok         4,266 ms   1 model call   1,721 in / 512 out tokens   claude-sonnet-5-5
+```
+
+The same was run with the enrichment step, where the fallback model made the tool calls itself: all four lookups ran and the case was approved.
+
+Two things follow from using a second service. The request goes to that service too, and for intake the request holds the applicant's document; the adapter asks the service not to keep it. And a different model words its explanations differently, so the trace is the record of which model wrote what.
+
 ## What escalating a case means
 
 An escalated case is handed to a person. It is not a decision, and it is never treated as one.
@@ -245,5 +276,6 @@ A reply that arrived but could not be used was still paid for, so the trace of t
 | The escalation on the case record | `Escalation` in `src/agentic_underwriting/contracts/case.py` |
 | Writing an escalation with its audit event | `escalate_case` in `src/agentic_underwriting/state/` |
 | The simulated timeout | `src/agentic_underwriting/model/faults.py` |
+| The fallback model's adapter | `src/agentic_underwriting/model/openai_adapter.py` |
 | The flag, the printed progress and the clean exits | `src/agentic_underwriting/cli.py` |
 | The tests | `tests/unit/pipeline/test_failure_handling.py`, `tests/unit/test_cli.py`, `tests/unit/model/test_faults.py`, `tests/state/test_state_manager.py` |
