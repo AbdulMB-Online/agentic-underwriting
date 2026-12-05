@@ -25,6 +25,8 @@ class Price:
 # is reported as unpriced, never as free.
 PRICES: Mapping[str, Price] = {
     "claude-sonnet-5-5": Price(input=2.00, output=10.00),
+    # The fallback model.
+    "gpt-6.1-terra": Price(input=1.00, output=5.00),
 }
 PRICES_CHECKED_ON = date(2026, 12, 4)
 
