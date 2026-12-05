@@ -1,19 +1,23 @@
 """Enrichment agent: gathers outside evidence about one application.
 
-The model plans: at each step it picks which lookups to run next. Plain code
-decides what really runs. It runs a lookup only when its inputs exist, never
-twice, and never past the step limit. Code also stamps every result, compares
-declared answers with found facts, and gives every lookup that produced no
-evidence a gap that says why.
+The model acts: it is offered one tool for each lookup and calls the ones it
+wants run. After each call it is told how the lookup ended, and it can call
+more tools in a further round.
 
-The model sees which inputs exist and how each lookup ended. It is not sent
-the applicant's details.
+Plain code keeps control of what a call does. A lookup runs only when its
+inputs exist, never twice, and never past the round limit. Code also stamps
+every result, compares declared answers with found facts, and gives every
+lookup that produced no evidence a gap that says why. A lookup that fails,
+for whatever reason, becomes a gap and never ends the step.
+
+A tool takes no input from the model. Code supplies the applicant's details
+to the lookup, and the model is told only how the lookup ended, so it is
+never shown those details.
 """
 
 import json
+from functools import partial
 from typing import Any
-
-from pydantic import BaseModel, ConfigDict
 
 from agentic_underwriting.contracts.application import NormalizedApplication
 from agentic_underwriting.contracts.enrichment import (
@@ -29,9 +33,9 @@ from agentic_underwriting.contracts.enrichment import (
     PropertyEvidence,
 )
 from agentic_underwriting.enrichment.lookups import LookupUnavailableError, Lookups
-from agentic_underwriting.model.interface import Model
+from agentic_underwriting.model.interface import Model, Tool
 
-# The most times the model is asked what to look up next.
+# The most rounds of tool calls the model gets.
 MAX_STEPS = 4
 
 # What each lookup needs before it can run. The names are the arguments of
@@ -44,36 +48,63 @@ NEEDS: dict[Lookup, tuple[str, ...]] = {
     Lookup.CLAIMS: ("full_name", "street", "zip_code"),
 }
 
+# The tool the model calls to run each lookup, and what the model is told
+# the tool does.
+TOOL_NAMES: dict[Lookup, str] = {lookup: f"{lookup.value}_lookup" for lookup in Lookup}
+TOOL_DESCRIPTIONS: dict[Lookup, str] = {
+    Lookup.ADDRESS: (
+        "Checks the applicant's address against the address source and finds "
+        "the region it is in. Needs the street, city, state and zip code."
+    ),
+    Lookup.PROPERTY_RECORD: (
+        "Finds the public record of the property: its type, the year it was "
+        "built, its living area and its construction. Needs the street and "
+        "zip code."
+    ),
+    Lookup.HAZARD: (
+        "Finds the environmental hazard score of the property's region. Needs "
+        "the region, which is known only after address_lookup has found the "
+        "address."
+    ),
+    Lookup.CLAIMS: (
+        "Finds how many claims the applicant made in the last five years. "
+        "Needs the applicant's name, the street and the zip code."
+    ),
+}
+
+WAIT_FOR_THE_ADDRESS = (
+    "cannot run yet: region_id is not known until address_lookup has found "
+    "the address"
+)
+
 INSTRUCTIONS = """\
-You plan the evidence lookups for a home insurance application. Other code runs \
-the lookups you choose and reports back what happened.
+You gather outside evidence for a home insurance application by calling lookup \
+tools.
+
+Each tool runs one lookup. A tool takes no input: the code that runs it supplies \
+the applicant's details, which you are not shown. After each call you are told \
+how the lookup ended: "found", "not_found" or "unavailable".
 
 The message you receive is a JSON document with three parts:
 - "inputs_available": for each input a lookup can need, whether it is known yet.
-- "lookups": each lookup, the inputs it needs, and its status. "not_run" means it \
-has no outcome yet. Any other status means it is finished.
-- "steps_left": how many more times you will be asked, counting this one.
+- "lookups": each lookup, the tool that runs it, the inputs it needs, and its \
+status. "not_run" means it has no outcome yet. Any other status means it is \
+finished, and its tool will not run it again.
+- "max_rounds": the most turns you get to call tools.
 
-Return in "lookups" the lookups to run next:
-- Choose every lookup whose status is "not_run" and whose needed inputs are all \
-available. Running them together saves a step.
-- The hazard lookup needs "region_id", which becomes available only after the \
-address lookup has found the address. You may choose both in the same step: the \
-address lookup runs first.
-- Do not choose a lookup that is finished. It will not run again.
-- Return an empty list when no "not_run" lookup can usefully run.
+What to do:
+- Call the tool of every lookup whose status is "not_run" and whose needed \
+inputs are all available. Call them together in one turn where you can.
+- hazard_lookup needs "region_id", which becomes known only when address_lookup \
+finds the address. Call address_lookup first. You may call both in the same \
+turn, as long as address_lookup comes first. If address_lookup does not find \
+the address, hazard_lookup cannot run.
+- Do not call a tool again once its lookup is finished. Each lookup has one outcome.
+- Stop calling tools when no "not_run" lookup can usefully run.
 
 An underwriter follows up on every lookup that did not run, so leaving one out \
 when it could have run creates needless work.
 """
-
-
-class EnrichmentStep(BaseModel):
-    """What the model proposes at one step: the lookups to run next."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    lookups: tuple[Lookup, ...]
 
 
 def enrichment_agent(
@@ -104,24 +135,38 @@ def enrichment_agent(
                         message=f"cannot run without {' and '.join(missing)}",
                     )
 
-    for step in range(MAX_STEPS):
-        # Settled before the model is asked, so no step is spent on a
-        # lookup that code already knows cannot run.
+    def everything_is_finished() -> bool:
         settle_what_cannot_run()
-        if all(is_finished(lookup) for lookup in Lookup):
-            break
-        reply = model.generate(
+        return all(is_finished(lookup) for lookup in Lookup)
+
+    def call(lookup: Lookup) -> str:
+        """What happens when the model calls a lookup's tool, and what it is told."""
+        settle_what_cannot_run()
+        if is_finished(lookup):
+            return f"already finished: {_status(lookup, evidence, gaps)}"
+        missing, _ = _missing_inputs(lookup, application, evidence, gaps)
+        if missing:
+            # Only the hazard lookup can be waiting: its region may still arrive.
+            return WAIT_FOR_THE_ADDRESS
+        _run(lookup, lookups, application, evidence, gaps)
+        return _status(lookup, evidence, gaps)
+
+    # The model is asked only when there is something it could have run.
+    if not everything_is_finished():
+        model.run_tools(
             instructions=INSTRUCTIONS,
-            content=_content(application, evidence, gaps, MAX_STEPS - step),
-            output_type=EnrichmentStep,
+            content=_content(application, evidence, gaps),
+            tools=[
+                Tool(
+                    name=TOOL_NAMES[lookup],
+                    description=TOOL_DESCRIPTIONS[lookup],
+                    run=partial(call, lookup),
+                )
+                for lookup in Lookup
+            ],
+            max_rounds=MAX_STEPS,
+            finished=everything_is_finished,
         )
-        if not reply.output.lookups:
-            break
-        # Lookups run in a fixed order, so the address is found before the
-        # hazard lookup needs its region. A lookup named twice runs once.
-        for lookup in Lookup:
-            if lookup in reply.output.lookups and not is_finished(lookup):
-                _run(lookup, lookups, application, evidence, gaps)
 
     settle_what_cannot_run()
     for lookup in Lookup:
@@ -140,6 +185,19 @@ def enrichment_agent(
             "gaps": tuple(gaps[lookup] for lookup in Lookup if lookup in gaps),
         }
     )
+
+
+def _status(
+    lookup: Lookup,
+    evidence: dict[Lookup, EvidenceRecord],
+    gaps: dict[Lookup, EvidenceGap],
+) -> str:
+    """How a lookup stands: found, the reason it produced nothing, or not run."""
+    if lookup in evidence:
+        return "found"
+    if lookup in gaps:
+        return gaps[lookup].reason.value
+    return "not_run"
 
 
 def _inputs(
@@ -183,15 +241,7 @@ def _run(
     evidence: dict[Lookup, EvidenceRecord],
     gaps: dict[Lookup, EvidenceGap],
 ) -> None:
-    """Run one lookup and record its evidence or its gap.
-
-    A lookup that lacks an input is left alone: it is either waiting for an
-    input that may still arrive, or it is settled before the next step.
-    """
-    missing, _ = _missing_inputs(lookup, application, evidence, gaps)
-    if missing:
-        return
-
+    """Run one lookup, whose inputs all exist, and record its evidence or its gap."""
     inputs = _inputs(application, evidence)
     source: Any = getattr(lookups, lookup.value)
     try:
@@ -201,6 +251,17 @@ def _run(
     except LookupUnavailableError as error:
         gaps[lookup] = EvidenceGap(
             lookup=lookup, reason=GapReason.UNAVAILABLE, message=str(error)
+        )
+        return
+    except Exception as error:
+        # A fault in one lookup must not end the whole step. It is treated
+        # like a source that is down: the others still run and the case goes
+        # to a person. Only the kind of error is kept, because its message
+        # can quote the applicant's details.
+        gaps[lookup] = EvidenceGap(
+            lookup=lookup,
+            reason=GapReason.UNAVAILABLE,
+            message=f"{source.source} failed unexpectedly ({type(error).__name__})",
         )
         return
     if found is None:
@@ -217,17 +278,8 @@ def _content(
     application: NormalizedApplication,
     evidence: dict[Lookup, EvidenceRecord],
     gaps: dict[Lookup, EvidenceGap],
-    steps_left: int,
 ) -> str:
-    """What the model plans from: which inputs exist and how each lookup ended."""
-
-    def status(lookup: Lookup) -> str:
-        if lookup in evidence:
-            return "found"
-        if lookup in gaps:
-            return gaps[lookup].reason.value
-        return "not_run"
-
+    """What the model starts from: which inputs exist and how each lookup stands."""
     inputs = _inputs(application, evidence)
     return json.dumps(
         {
@@ -235,10 +287,14 @@ def _content(
                 name: value is not None for name, value in inputs.items()
             },
             "lookups": {
-                lookup.value: {"needs": list(NEEDS[lookup]), "status": status(lookup)}
+                lookup.value: {
+                    "tool": TOOL_NAMES[lookup],
+                    "needs": list(NEEDS[lookup]),
+                    "status": _status(lookup, evidence, gaps),
+                }
                 for lookup in Lookup
             },
-            "steps_left": steps_left,
+            "max_rounds": MAX_STEPS,
         },
         indent=2,
     )

@@ -3,20 +3,21 @@ from typing import Any
 
 import pytest
 
-from agentic_underwriting.agents.enrichment import EnrichmentStep
+from agentic_underwriting.agents.enrichment import TOOL_NAMES
 from agentic_underwriting.agents.intake import IntakeDraft
 from agentic_underwriting.agents.recommendation import RecommendationDraft
 from agentic_underwriting.agents.risk_scoring import RiskExplanationDraft
 from agentic_underwriting.contracts.application import RawApplication
 from agentic_underwriting.contracts.case import CaseStatus, Stage
 from agentic_underwriting.contracts.enrichment import Lookup
+from agentic_underwriting.enrichment.lookups import Lookups
 from agentic_underwriting.contracts.risk import RiskFactor
 from agentic_underwriting.enrichment.mock import (
     MOCK_DATA_PATH,
     load_mock_data,
     mock_lookups,
 )
-from agentic_underwriting.model.fake import FakeModel
+from agentic_underwriting.model.fake import FakeModel, ToolCalls
 from agentic_underwriting.model.interface import ModelUnavailableError, TokenUsage
 from agentic_underwriting.pipeline import Pipeline
 from agentic_underwriting.policy.rules import HO3_V2_PATH, load_rules
@@ -88,7 +89,8 @@ def _intake_reply(**answers: Any) -> IntakeDraft:
     )
 
 
-ENRICHMENT_REPLY = EnrichmentStep(lookups=tuple(Lookup))
+# The model calls every lookup tool in its first round.
+ENRICHMENT_REPLY = ToolCalls([TOOL_NAMES[lookup] for lookup in Lookup])
 RISK_SCORING_REPLY = RiskExplanationDraft.model_validate(
     {
         "explanations": [
@@ -130,13 +132,14 @@ def _pipeline(
     state: InMemoryStateManager,
     *replies: Any,
     traces: InMemoryTraceStore | None = None,
+    lookups: Lookups | None = None,
 ) -> Pipeline:
     """A pipeline whose model gives the canned replies, in the order asked."""
     return Pipeline(
         state_manager=state,
         trace_store=traces or InMemoryTraceStore(),
         model=FakeModel(*replies, usage=USAGE),
-        lookups=mock_lookups(load_mock_data(MOCK_DATA_PATH)),
+        lookups=lookups or mock_lookups(load_mock_data(MOCK_DATA_PATH)),
         rules=load_rules(HO3_V2_PATH),
     )
 
@@ -301,6 +304,77 @@ def test_pipeline_traces_and_spans_hold_no_name_street_or_free_text(
     assert [detail for detail in details if detail in recorded] == []
 
 
+def test_pipeline_trace_lists_each_lookup_enrichment_ran_and_how_it_ended(
+    state, traces
+):
+    hazard_is_down = mock_lookups(
+        load_mock_data(MOCK_DATA_PATH), unavailable=[Lookup.HAZARD]
+    )
+    pipeline = _pipeline(state, *REPLIES, traces=traces, lookups=hazard_is_down)
+
+    pipeline.submit(CASE_ID, RAW)
+
+    enrichment = traces.traces(CASE_ID)[1]
+    assert [(call.tool, call.source, call.outcome) for call in enrichment.tool_calls] == [
+        ("address", "mock_address_lookup", "found"),
+        ("property_record", "mock_property_records", "found"),
+        ("hazard", "mock_hazard_data", "unavailable"),
+        ("claims", "mock_claims_history", "found"),
+    ]
+
+
+def test_pipeline_trace_has_no_tool_call_for_a_lookup_that_never_ran(state, traces):
+    # No source knows this address, so there is no region to look hazards up for.
+    unknown = {"street": "1 Nowhere Road"}
+    pipeline = _pipeline(state, _intake_reply(**unknown), *REPLIES[1:], traces=traces)
+
+    pipeline.submit(CASE_ID, RAW.model_copy(update=unknown))
+
+    enrichment = traces.traces(CASE_ID)[1]
+    assert [(call.tool, call.outcome) for call in enrichment.tool_calls] == [
+        ("address", "not_found"),
+        ("property_record", "not_found"),
+        ("claims", "not_found"),
+    ]
+
+
+class _BrokenLookup:
+    """A lookup that raises an error whose message quotes what it was given."""
+
+    source = "mock_property_records"
+
+    def find(self, **inputs: str) -> Any:
+        raise RuntimeError(f"no parser for the record of {inputs['street']}")
+
+
+def test_pipeline_lookup_that_fails_unexpectedly_is_contained_and_leaks_nothing(
+    state, traces, spans
+):
+    working = mock_lookups(load_mock_data(MOCK_DATA_PATH))
+    one_broken = Lookups(
+        address=working.address,
+        property_record=_BrokenLookup(),
+        hazard=working.hazard,
+        claims=working.claims,
+    )
+    pipeline = _pipeline(state, *REPLIES, traces=traces, lookups=one_broken)
+
+    record = pipeline.submit(CASE_ID, RAW)
+
+    enrichment = traces.traces(CASE_ID)[1]
+    recorded = json.dumps(
+        [trace.model_dump(mode="json") for trace in traces.traces(CASE_ID)]
+        + [dict(span.attributes) for span in spans()]
+        + [dict(event.attributes or {}) for span in spans() for event in span.events]
+        + [span.status.description for span in spans()]
+    )
+    assert (
+        record.status,
+        [(call.tool, call.outcome) for call in enrichment.tool_calls][1],
+        "100 Example Street" in recorded,
+    ) == (CaseStatus.COMPLETED, ("property_record", "unavailable"), False)
+
+
 def test_pipeline_failed_step_leaves_a_trace_that_names_the_error(state, traces):
     pipeline = _pipeline(
         state, _intake_reply(), ModelUnavailableError("down"), traces=traces
@@ -315,7 +389,7 @@ def test_pipeline_failed_step_leaves_a_trace_that_names_the_error(state, traces)
     ]
 
 
-def test_pipeline_agent_spans_sit_under_one_span_for_the_run(state, spans):
+def test_pipeline_spans_show_the_run_its_agents_and_their_lookups(state, spans):
     _pipeline(state, *REPLIES).submit(CASE_ID, RAW)
 
     names = {span.context.span_id: span.name for span in spans()}
@@ -324,8 +398,44 @@ def test_pipeline_agent_spans_sit_under_one_span_for_the_run(state, spans):
         for span in spans()
     ] == [
         ("intake", "underwriting_pipeline"),
+        ("address_lookup", "enrichment"),
+        ("property_record_lookup", "enrichment"),
+        ("hazard_lookup", "enrichment"),
+        ("claims_lookup", "enrichment"),
         ("enrichment", "underwriting_pipeline"),
         ("risk_scoring", "underwriting_pipeline"),
         ("recommendation", "underwriting_pipeline"),
         ("underwriting_pipeline", None),
     ]
+
+
+def test_pipeline_span_ends_with_the_status_and_decision_of_the_case(
+    state, spans, current_year_is_2026
+):
+    _pipeline(state, *REPLIES).submit(CASE_ID, RAW)
+
+    run = spans()[-1]
+    assert json.loads(run.attributes["output.value"]) == {
+        "status": "completed",
+        "decision": "approve",
+        "colour": "green",
+    }
+
+
+def test_pipeline_tool_span_says_what_the_tool_is_and_what_it_takes(state, spans):
+    _pipeline(state, *REPLIES).submit(CASE_ID, RAW)
+
+    hazard = next(span for span in spans() if span.name == "hazard_lookup")
+    assert (
+        hazard.attributes["tool.name"],
+        hazard.attributes["tool.description"],
+        json.loads(hazard.attributes["tool.parameters"]),
+    ) == (
+        "hazard_lookup",
+        "Looks up hazard evidence in mock_hazard_data.",
+        {
+            "type": "object",
+            "properties": {"region_id": {"type": "string"}},
+            "required": ["region_id"],
+        },
+    )

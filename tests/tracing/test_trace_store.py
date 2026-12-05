@@ -53,7 +53,17 @@ def _trace(**changes: Any) -> StepTrace:
 
 
 def test_trace_store_returns_a_cases_traces_as_recorded_and_in_order(store):
-    succeeded = _trace()
+    succeeded = _trace(
+        agent=Stage.ENRICHMENT,
+        tool_calls=[
+            {
+                "tool": "address",
+                "source": "mock_address_lookup",
+                "duration_ms": 12.5,
+                "outcome": "found",
+            }
+        ],
+    )
     failed = _trace(
         agent=Stage.ENRICHMENT,
         output=None,

@@ -66,9 +66,11 @@ Code confirms that a value has a source and a valid shape. Whether the model rea
 
 There are four lookups: address, property record, hazard data and claims history. Each sits behind its own small interface, so the agent does not know what answers it.
 
-- The model plans. At each step it picks which lookups to run next, from which inputs exist and how each lookup ended. It is not sent the applicant's details.
-- Plain code decides what really runs: a lookup runs only when its inputs exist, never twice, and never past the step limit. The address lookup runs before the hazard lookup, which needs the region it returns.
+- The model acts. It is offered one tool for each lookup and calls the ones it wants run, through the model API's tool calling. After each call it is told how the lookup ended, and it can call more tools in a further round. A typical run takes two rounds: the address, property record and claims lookups together, then the hazard lookup once the address has given a region.
+- Plain code keeps control of what a call does: a lookup runs only when its inputs exist, never twice, and never past the round limit. A hazard lookup called before the address is known is told to wait.
+- A tool takes no input from the model. Code supplies the applicant's details to the lookup, and the model is told only `found`, `not_found` or `unavailable`, so it is never shown those details.
 - Every lookup ends with evidence, stamped with its source and the time, or with a gap that says why: `not_found`, `unavailable`, `missing_input` or `not_requested`. A missing record is never replaced with a default.
+- A lookup that fails, for whatever reason, never ends the step. A fault no source should raise is recorded as `unavailable` with the kind of error, the other lookups still run, and the gap sends the case to a person.
 - Code compares each declared answer with the fact found. A difference is recorded as a discrepancy with both values. The declared answer is never overwritten.
 
 ### Mocked sources
@@ -87,6 +89,8 @@ The mocked sources can be reached in two ways. The agent cannot tell which it wa
 | Over HTTP | The lookups send real requests to a small mock server, which answers from the same JSON files | The mock server running |
 
 ### Mock server
+
+`docker compose up -d` runs the mock server as the `mock-services` container. To run it directly on this machine instead, stop that container first, because both use port 8600:
 
 ```bash
 uv run uvicorn --factory --port 8600 \
@@ -203,6 +207,7 @@ Every agent step the pipeline runs leaves a trace, whether the step succeeded or
 | `input_tokens`, `output_tokens` | The totals over every model call in the step |
 
 - **No agent reports its own usage.** Each step is handed a model that counts the calls made through it and the tokens they used.
+- **Tool calls are recorded.** Each lookup the enrichment agent runs is added to its step's trace with the tool, the source that answered, how long it took and how it ended: `found`, `not_found` or `unavailable`.
 - **Traces are sanitised before they are written.** The applicant's name and street are masked, and free text (the notes and the document) is replaced by its length. An intake issue that quotes what the applicant submitted keeps its question and its kind, and its message is replaced by its length. Every other value is kept. The case record is where the full application is held.
 - **Traces are kept in PostgreSQL,** in the `step_traces` table, and in memory for unit tests. One test suite runs against both.
 
@@ -215,11 +220,11 @@ uv run --env-file .env python -m agentic_underwriting.cli run playground/samples
 This runs the document through the pipeline against the real model and PostgreSQL, which makes a few small paid requests, and prints the trace:
 
 ```text
-Case four-agents-approve   status: completed
+Case native-tools-approve   status: completed
 Decision: APPROVE (green)
 
-[1] intake         ok         4,278 ms   1 model call   4,069 in / 825 out tokens   claude-sonnet-5-5
-    started 2026-12-04 19:04:50 UTC
+[1] intake         ok         4,443 ms   1 model call   4,069 in / 823 out tokens   claude-sonnet-5-5
+    started 2026-12-04 21:26:42 UTC
     input:
       {
         "document_text": "[redacted: 727 characters]"
@@ -233,16 +238,22 @@ Decision: APPROVE (green)
         ...
       }
 
-[2] enrichment     ok         1,029 ms   1 model call   1,003 in / 24 out tokens   claude-sonnet-5-5
+[2] enrichment     ok         1,298 ms   2 model calls   3,074 in / 111 out tokens   claude-sonnet-5-5
+    started 2026-12-04 21:26:46 UTC
+    tool calls:
+      address          found               7 ms   mock_address_lookup
+      property_record  found               3 ms   mock_property_records
+      claims           found               1 ms   mock_claims_history
+      hazard           found               3 ms   mock_hazard_data
     ...
 
-[3] risk_scoring   ok         2,786 ms   1 model call   1,699 in / 257 out tokens   claude-sonnet-5-5
+[3] risk_scoring   ok         2,992 ms   1 model call   1,699 in / 254 out tokens   claude-sonnet-5-5
     ...
 
-[4] recommendation ok         2,638 ms   1 model call   1,410 in / 191 out tokens   claude-sonnet-5-5
+[4] recommendation ok         2,857 ms   1 model call   1,407 in / 279 out tokens   claude-sonnet-5-5
     ...
 
-Total: 4 steps, 10,732 ms, 4 model calls, 8,181 in / 1,297 out tokens
+Total: 4 steps, 11,590 ms, 5 model calls, 10,249 in / 1,467 out tokens
 ```
 
 | Command | What it does | Model call |
@@ -255,7 +266,7 @@ The printed trace leaves out empty values and cuts long text. Add `--full` to se
 
 ### Phoenix
 
-The same run can be browsed in [Arize Phoenix](https://arize.com/docs/phoenix), which `docker compose up -d` starts at `http://localhost:6006`. Each run appears as a tree: the pipeline, each agent step under it, and each model call under its agent.
+The same run can be browsed in [Arize Phoenix](https://arize.com/docs/phoenix), which `docker compose up -d` starts at `http://localhost:6006`. Each run appears as a tree: the pipeline, each agent step under it, and under each agent its model calls and tool calls in the order they happened. The run's output is how the case ended: its status and, once decided, the decision.
 
 - A run and its agent steps open OpenTelemetry spans. With `PHOENIX_COLLECTOR_ENDPOINT` set, `run` and `resume` send them to Phoenix. With it empty, nothing is sent.
 - An agent's span holds the same sanitised input and output as its trace.
@@ -266,16 +277,21 @@ The traces in PostgreSQL are the record of a run. Phoenix is a viewer on top of 
 
 ## Model access
 
-Every model call goes through one narrow interface, `Model.generate(instructions, content, output_type)`, which returns an answer already in the requested shape together with the token counts.
+Every model call goes through one narrow interface with two methods.
+
+| Method | What it does |
+|---|---|
+| `generate(instructions, content, output_type)` | One answer, already in the requested shape, with the token counts |
+| `run_tools(instructions, content, tools, max_rounds, finished)` | Lets the model call tools. Each tool is run and the model is told the result before it is asked again, until it calls nothing more, the work is finished or the round limit is reached. |
 
 - `model/anthropic_adapter.py` is the only module that imports the `anthropic` SDK. Agents receive a model by injection and never name a provider.
 - The adapter checks why the model stopped before it reads the answer, and reports each failure as a named error: refused, cut off, invalid output, unavailable (worth trying again) or request rejected (a setup fault).
-- `model/fake.py` is a stand-in that returns the answers it was handed. The unit tests use it, so they need no key and no network.
+- `model/fake.py` is a stand-in that returns the answers it was handed, or plays a scripted run of tool calls. The unit tests use it, so they need no key and no network.
 
 ## Requirements
 
 - [uv](https://docs.astral.sh/uv/), which installs Python 3.12 and the project dependencies.
-- [Docker](https://www.docker.com/), to run PostgreSQL and Phoenix. The unit tests do not need it.
+- [Docker](https://www.docker.com/), to run PostgreSQL, Phoenix and the application's own containers. The unit tests do not need it.
 
 ## Setup
 
@@ -283,15 +299,38 @@ Every model call goes through one narrow interface, `Model.generate(instructions
 uv sync
 ```
 
-Start the database and Phoenix:
+Copy `.env.example` to `.env` and fill in the key. The `.env` file is git-ignored.
+
+Build the application's image and start everything:
 
 ```bash
-docker compose up -d
+docker compose up -d --build
 ```
 
-This runs two containers. PostgreSQL 17 has two databases: `underwriting` for case records and traces, and `underwriting_test` for the integration tests. Phoenix shows the traces of each run at `http://localhost:6006`. `docker compose down` stops both and keeps the data.
+| Service | What it is | Where |
+|---|---|---|
+| `postgres` | PostgreSQL 17, with two databases: `underwriting` for case records and traces, and `underwriting_test` for the integration tests | `localhost:5432` |
+| `phoenix` | Shows the traces of each run | `http://localhost:6006` |
+| `mock-services` | The mock server that answers the enrichment lookups | `http://localhost:8600` |
+| `playground` | The page for trying an application by hand | `http://localhost:8501` |
 
-Copy `.env.example` to `.env` and fill in the key. The `.env` file is git-ignored.
+Every port is published to this machine only. `docker compose down` stops everything and keeps the data. To start only the two ready-made services, name them: `docker compose up -d postgres phoenix`.
+
+### Running a case in a container
+
+The mock server, the playground and the command line all run from one image, built from the `Dockerfile`. Running a case is a command, not a service:
+
+```bash
+docker compose run --rm cli run playground/samples/approve_clean_application.txt
+docker compose run --rm cli trace CASE_ID
+```
+
+- The sample documents are inside the image, under `playground/samples/`.
+- The key and the model name are taken from `.env` and passed to the container by name. Nothing else in that file reaches a container, and `.env` is never part of the image.
+- Inside the containers the database, the mock server and Phoenix are reached by their service names. `compose.yaml` sets those addresses, so the ones in `.env` apply only to commands run directly on this machine.
+- The image holds the application and its dependencies, and runs as an ordinary user. Tests and development tools are not in it.
+
+Everything in this README that starts with `uv run` still works directly on this machine, against the same containers.
 
 | Setting | Purpose |
 |---|---|
@@ -319,7 +358,7 @@ uv run --env-file .env pytest -m "integration and not eval and not paid and not 
 
 Without `TEST_DATABASE_URL` the database tests are skipped with a reason.
 
-GitHub Actions runs all three commands on every pull request to `main`, with its own PostgreSQL service for the integration tests.
+GitHub Actions runs all three commands on every pull request to `main`, with its own PostgreSQL service for the integration tests. A second job builds the image from the `Dockerfile` and starts the mock server and the playground from it, so an image that does not build or does not start fails the pull request.
 
 The live checks call the real model through the adapter. For the intake agent they send one typed submission, one uploaded document, and the same document with an instruction planted in it. For the enrichment agent they plan the lookups for two cases against the mocked sources. For the risk scoring agent they explain two computed scores. For the recommendation agent they review three assessed cases. They are never part of continuous integration, and each run makes a handful of small paid requests:
 
@@ -330,6 +369,8 @@ uv run --env-file .env pytest -m "live and paid" -rP
 ## Playground
 
 A page for trying an application by hand. It shows what the policy engine returns: unanswered questions, eligibility findings, the score with its parts, and any assumption used.
+
+`docker compose up -d` runs it as the `playground` container. To run it directly on this machine instead, stop that container first, because both use port 8501:
 
 ```bash
 uv run --env-file .env --group ui streamlit run playground/app.py
@@ -346,7 +387,7 @@ If `MOCK_SERVICES_URL` is set, start the mock server first, in a second terminal
 
 Sample documents to upload are in `playground/samples/`, with a short guide to what each one produces: one that is approved, one that is declined, and three that are referred (an application with reported damage, as text and as a PDF, the same application with an instruction planted in it, and a short letter that is not an application).
 
-The page holds no rules of its own and is a developer aid. Streamlit is installed only by the `ui` group, so the default install and continuous integration do not need it.
+The page holds no rules of its own and is a developer aid. Streamlit is installed only by the `ui` group, so the default install and the test job in continuous integration do not need it. The image includes it.
 
 ## Layout
 
@@ -370,7 +411,9 @@ The page holds no rules of its own and is a developer aid. Streamlit is installe
 | `tests/integration/` | Tests that start the mock server on a local port |
 | `tests/state/` | One suite run against every state manager: in memory as a unit test, PostgreSQL as an integration test |
 | `tests/tracing/` | One suite run against every trace store, in the same way |
-| `compose.yaml` | Starts PostgreSQL and Phoenix in Docker |
+| `Dockerfile` | Builds the one image the mock server, the playground and the command line run from |
+| `.dockerignore` | Lists the only files that may enter the image |
+| `compose.yaml` | Starts PostgreSQL, Phoenix, the mock server and the playground, and runs the command line |
 | `tests/live/` | Checks that call the real model; run by hand only |
 | `.env.example` | The settings a real model call needs, without values |
 | `.github/workflows/ci.yml` | Continuous integration workflow |

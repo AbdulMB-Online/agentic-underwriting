@@ -40,9 +40,15 @@ def _step(number: int, trace: StepTrace, *, full: bool) -> list[str]:
         f"{_tokens([trace])}   "
         f"{trace.model or 'no answer'}",
         f"    started {trace.started_at:%Y-%m-%d %H:%M:%S %Z}",
-        "    input:",
-        *_document(trace.input, full=full),
     ]
+    if trace.tool_calls:
+        lines.append("    tool calls:")
+        lines += [
+            f"      {call.tool:<17}{call.outcome.value:<13}"
+            f"{call.duration_ms:>8,.0f} ms   {call.source}"
+            for call in trace.tool_calls
+        ]
+    lines += ["    input:", *_document(trace.input, full=full)]
     if trace.output is not None:
         lines += ["    output:", *_document(trace.output, full=full)]
     if trace.error is not None:

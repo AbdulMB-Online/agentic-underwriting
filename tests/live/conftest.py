@@ -1,6 +1,7 @@
 """Shared by the live checks: the real model, with its replies kept for reporting."""
 
 import os
+from collections.abc import Callable, Sequence
 
 import pytest
 from pydantic import BaseModel
@@ -10,7 +11,12 @@ from agentic_underwriting.model.anthropic_adapter import (
     MODEL_SETTING,
     anthropic_model_from_environment,
 )
-from agentic_underwriting.model.interface import Model, ModelReply
+from agentic_underwriting.model.interface import (
+    Model,
+    ModelReply,
+    Tool,
+    ToolRunReply,
+)
 
 
 class RecordingModel:
@@ -18,13 +24,32 @@ class RecordingModel:
 
     def __init__(self, model: Model) -> None:
         self._model = model
-        self.replies: list[ModelReply[BaseModel]] = []
+        self.replies: list[ModelReply[BaseModel] | ToolRunReply] = []
 
     def generate[Output: BaseModel](
         self, *, instructions: str, content: str, output_type: type[Output]
     ) -> ModelReply[Output]:
         reply = self._model.generate(
             instructions=instructions, content=content, output_type=output_type
+        )
+        self.replies.append(reply)
+        return reply
+
+    def run_tools(
+        self,
+        *,
+        instructions: str,
+        content: str,
+        tools: Sequence[Tool],
+        max_rounds: int,
+        finished: Callable[[], bool],
+    ) -> ToolRunReply:
+        reply = self._model.run_tools(
+            instructions=instructions,
+            content=content,
+            tools=tools,
+            max_rounds=max_rounds,
+            finished=finished,
         )
         self.replies.append(reply)
         return reply

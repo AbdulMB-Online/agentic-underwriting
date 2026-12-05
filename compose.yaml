@@ -1,13 +1,37 @@
-# Local services for development.
+# The whole application, on this machine.
 #
-#   docker compose up -d      start PostgreSQL and Phoenix in the background
-#   docker compose down       stop them (the data is kept)
-#   docker compose down -v    stop them and delete the data
+#   docker compose up -d --build   build our image and start everything
+#   docker compose down            stop everything (the data is kept)
+#   docker compose down -v         stop everything and delete the data
 #
-# Phoenix shows the traces of each run at http://localhost:6006
+# What `up` starts, and where to find it:
+#
+#   postgres        the case records and traces        localhost:5432
+#   phoenix         the traces of each run, to browse  http://localhost:6006
+#   mock-services   the mocked enrichment sources      http://localhost:8600
+#   playground      a page for trying an application   http://localhost:8501
+#
+# Running a case is a command, not a service. It needs the Anthropic key in
+# the .env file, which Compose reads, and each run makes paid requests:
+#
+#   docker compose run --rm cli run playground/samples/application.txt
+#   docker compose run --rm cli trace CASE_ID
 #
 # The user name and password below are for this local container only. They
-# protect nothing else and are not secrets.
+# protect nothing else and are not secrets. Every port is published to this
+# machine only.
+
+# The three parts that run our own code share one image, built from the
+# Dockerfile. Each service below says which part it runs.
+x-app: &app
+  build: .
+  image: agentic-underwriting:local
+
+# The model settings, taken from the .env file. They are passed by name, so
+# nothing else in that file reaches a container.
+x-model: &model
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-5-5}
 
 services:
   postgres:
@@ -17,7 +41,7 @@ services:
       POSTGRES_PASSWORD: underwriting
       POSTGRES_DB: underwriting
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     configs:
@@ -45,6 +69,78 @@ services:
       - "127.0.0.1:6006:6006"
     volumes:
       - phoenix_data:/mnt/data
+
+  mock-services:
+    <<: *app
+    entrypoint:
+      - uvicorn
+      - --factory
+      - --host=0.0.0.0
+      - --port=8600
+      - agentic_underwriting.enrichment.mock_server:create_app_from_environment
+    environment:
+      # Set these before `up` to take a source down or slow it, for example
+      #   MOCK_SERVICES_UNAVAILABLE=hazard docker compose up -d mock-services
+      MOCK_SERVICES_UNAVAILABLE: ${MOCK_SERVICES_UNAVAILABLE:-}
+      MOCK_SERVICES_SLOW: ${MOCK_SERVICES_SLOW:-}
+      MOCK_SERVICES_DELAY_SECONDS: ${MOCK_SERVICES_DELAY_SECONDS:-10}
+    ports:
+      - "127.0.0.1:8600:8600"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8600/health')"
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  playground:
+    <<: *app
+    entrypoint:
+      - streamlit
+      - run
+      - playground/app.py
+      - --server.address=0.0.0.0
+      - --server.port=8501
+      - --server.headless=true
+      # Do not report usage statistics to the makers of Streamlit.
+      - --browser.gatherUsageStats=false
+    environment:
+      <<: *model
+      MOCK_SERVICES_URL: http://mock-services:8600
+    ports:
+      - "127.0.0.1:8501:8501"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health')"
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      mock-services:
+        condition: service_healthy
+
+  # Not started by `up`. Run it with `docker compose run --rm cli ...`.
+  cli:
+    <<: *app
+    profiles: ["cli"]
+    environment:
+      <<: *model
+      DATABASE_URL: postgresql://underwriting:underwriting@postgres:5432/underwriting
+      MOCK_SERVICES_URL: http://mock-services:8600
+      PHOENIX_COLLECTOR_ENDPOINT: http://phoenix:6006
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mock-services:
+        condition: service_healthy
+      phoenix:
+        condition: service_started
 
 volumes:
   postgres_data:

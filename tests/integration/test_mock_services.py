@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 import uvicorn
 
-from agentic_underwriting.agents.enrichment import EnrichmentStep, enrichment_agent
+from agentic_underwriting.agents.enrichment import TOOL_NAMES, enrichment_agent
 from agentic_underwriting.contracts.enrichment import (
     EnrichmentInput,
     EnrichmentResult,
@@ -26,7 +26,7 @@ from agentic_underwriting.enrichment.http_lookups import (
 )
 from agentic_underwriting.enrichment.mock import MOCK_DATA_PATH, load_mock_data
 from agentic_underwriting.enrichment.mock_server import create_app
-from agentic_underwriting.model.fake import FakeModel
+from agentic_underwriting.model.fake import FakeModel, ToolCalls
 
 pytestmark = pytest.mark.integration
 
@@ -79,7 +79,7 @@ def enrich(make_application, monkeypatch):
             EnrichmentInput(
                 case_id="case-001", application=make_application(**RECORDED_ANSWERS)
             ),
-            model=FakeModel(EnrichmentStep(lookups=tuple(Lookup))),
+            model=FakeModel(ToolCalls([TOOL_NAMES[lookup] for lookup in Lookup])),
             lookups=mock_service_lookups_from_environment(),
         )
 

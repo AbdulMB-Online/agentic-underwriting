@@ -8,7 +8,7 @@ from psycopg import sql
 from agentic_underwriting.contracts.trace import StepTrace
 
 _COLUMNS = tuple(StepTrace.model_fields)
-_JSON_COLUMNS = ("input", "output")
+_JSON_COLUMNS = ("input", "output", "tool_calls")
 
 
 class PostgresTraceStore:

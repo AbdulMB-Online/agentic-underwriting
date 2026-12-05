@@ -10,20 +10,40 @@ applicant's name, street and free text are masked before either is written.
 """
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from pydantic import BaseModel
 
 from agentic_underwriting.contracts.case import Stage
-from agentic_underwriting.contracts.trace import StepTrace
-from agentic_underwriting.model.interface import Model, ModelReply
+from agentic_underwriting.contracts.trace import StepTrace, ToolCall
+from agentic_underwriting.model.interface import (
+    Model,
+    ModelError,
+    ModelReply,
+    Tool,
+    ToolRunReply,
+)
 from agentic_underwriting.tracing.sanitize import sanitized
 from agentic_underwriting.tracing.spans import agent_span, record_output
 
 Clock = Callable[[], datetime]
 Timer = Callable[[], float]
+
+# The tool calls of the step that is running now. It is empty outside a step.
+_tool_calls: ContextVar[list[ToolCall] | None] = ContextVar("tool_calls", default=None)
+
+
+def record_tool_call(call: ToolCall) -> None:
+    """Add a tool call to the trace of the step that is running.
+
+    A tool that is called outside a traced step records nothing.
+    """
+    calls = _tool_calls.get()
+    if calls is not None:
+        calls.append(call)
 
 
 class TraceStore(Protocol):
@@ -51,7 +71,8 @@ class MeteredModel:
     """A model that counts the calls made through it and the tokens they used.
 
     A call that fails is counted as a call. It adds no tokens, because a
-    failed call reports none.
+    failed call reports none. A run with tools that fails part-way adds what
+    its answered requests used.
     """
 
     def __init__(self, model: Model) -> None:
@@ -68,6 +89,37 @@ class MeteredModel:
         reply = self._model.generate(
             instructions=instructions, content=content, output_type=output_type
         )
+        self.input_tokens += reply.usage.input_tokens
+        self.output_tokens += reply.usage.output_tokens
+        self.model = reply.model
+        return reply
+
+    def run_tools(
+        self,
+        *,
+        instructions: str,
+        content: str,
+        tools: Sequence[Tool],
+        max_rounds: int,
+        finished: Callable[[], bool],
+    ) -> ToolRunReply:
+        try:
+            reply = self._model.run_tools(
+                instructions=instructions,
+                content=content,
+                tools=tools,
+                max_rounds=max_rounds,
+                finished=finished,
+            )
+        except ModelError as error:
+            # A run that failed part-way had still used what the error says.
+            self.calls += error.requests
+            if error.usage is not None:
+                self.input_tokens += error.usage.input_tokens
+                self.output_tokens += error.usage.output_tokens
+            self.model = error.model or self.model
+            raise
+        self.calls += reply.requests
         self.input_tokens += reply.usage.input_tokens
         self.output_tokens += reply.usage.output_tokens
         self.model = reply.model
@@ -93,6 +145,8 @@ def trace_step[Result: BaseModel](
     metered = MeteredModel(model)
     traced_input = sanitized(agent_input.model_dump(mode="json"))
     traced_output: dict[str, Any] | None = None
+    tool_calls: list[ToolCall] = []
+    collecting = _tool_calls.set(tool_calls)
     started_at = clock()
     started = timer()
     error: str | None = None
@@ -106,6 +160,7 @@ def trace_step[Result: BaseModel](
             error = f"{type(raised).__name__}: {raised}"
             raise
         finally:
+            _tool_calls.reset(collecting)
             store.record(
                 StepTrace(
                     case_id=case_id,
@@ -119,5 +174,6 @@ def trace_step[Result: BaseModel](
                     model_calls=metered.calls,
                     input_tokens=metered.input_tokens,
                     output_tokens=metered.output_tokens,
+                    tool_calls=tuple(tool_calls),
                 )
             )

@@ -91,3 +91,29 @@ def test_format_trace_in_full_shows_every_value_as_recorded():
     report = format_trace((trace,), full=True)
 
     assert (long_text in report, '"notes": null' in report) == (True, True)
+
+
+def test_format_trace_lists_the_tool_calls_of_a_step_and_how_each_ended():
+    tool_calls = [
+        {
+            "tool": "address",
+            "source": "mock_address_lookup",
+            "duration_ms": 12.4,
+            "outcome": "found",
+        },
+        {
+            "tool": "hazard",
+            "source": "mock_hazard_data",
+            "duration_ms": 3000.0,
+            "outcome": "unavailable",
+        },
+    ]
+
+    report = format_trace((_trace(tool_calls=tool_calls),))
+
+    lines = _lines(report)
+    tools = lines.index("tool calls:")
+    assert lines[tools + 1 : tools + 3] == [
+        "address found 12 ms mock_address_lookup",
+        "hazard unavailable 3,000 ms mock_hazard_data",
+    ]
