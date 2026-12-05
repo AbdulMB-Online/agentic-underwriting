@@ -4,7 +4,7 @@ Each test runs against each implementation, so they cannot drift apart.
 """
 
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import psycopg
 import pytest
@@ -15,6 +15,7 @@ from agentic_underwriting.contracts.case import (
     AuditEvent,
     CaseRecord,
     CaseStatus,
+    Escalation,
     Stage,
 )
 from agentic_underwriting.contracts.recommendation import UnderwritingRecommendation
@@ -33,19 +34,22 @@ from agentic_underwriting.state.postgres import PostgresStateManager, create_tab
 
 NOW = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
 CASE_ID = "case-001"
+# Why a step was given up on, as the pipeline words it.
+TIMED_OUT = "ModelUnavailableError: the model service could not be reached"
 RAW = RawApplication(full_name="alex sample", state="new jersey")
 
 
 class _Clock:
-    """A clock that tells one fixed time, and can be told to break."""
+    """A clock that tells the time it is set to, and can be told to break."""
 
     def __init__(self) -> None:
         self.broken = False
+        self.now = NOW
 
     def __call__(self) -> datetime:
         if self.broken:
             raise RuntimeError("the clock is broken")
-        return NOW
+        return self.now
 
 
 @pytest.fixture
@@ -257,6 +261,183 @@ def test_state_manager_write_that_fails_part_way_changes_nothing(
     assert (manager.get_case(CASE_ID), len(manager.audit_trail(CASE_ID))) == (record, 1)
 
 
+# ---------- Escalating a case to a person ----------
+
+
+def _escalate(
+    manager: StateManager, record: CaseRecord, stage: Stage, attempts: int = 3
+) -> CaseRecord:
+    return manager.escalate_case(
+        CASE_ID,
+        expected_version=record.version,
+        stage=stage,
+        reason=TIMED_OUT,
+        attempts=attempts,
+    )
+
+
+def test_state_manager_escalated_case_says_where_why_and_after_how_many_attempts(
+    manager, results
+):
+    record = _run(manager, results, Stage.INTAKE)
+
+    escalated = _escalate(manager, record, Stage.ENRICHMENT)
+
+    # Everything the case already held is kept, and nothing is added for the
+    # stage that failed.
+    assert manager.get_case(CASE_ID) == escalated == CaseRecord(
+        case_id=CASE_ID,
+        version=3,
+        status=CaseStatus.INTAKE_DONE,
+        raw_application=RAW,
+        application=results[Stage.INTAKE],
+        escalation=Escalation(
+            stage=Stage.ENRICHMENT, reason=TIMED_OUT, attempts=3, escalated_at=NOW
+        ),
+    )
+
+
+def test_state_manager_escalation_adds_an_audit_event_that_says_why(manager, results):
+    record = _run(manager, results, Stage.INTAKE)
+
+    _escalate(manager, record, Stage.ENRICHMENT)
+
+    assert manager.audit_trail(CASE_ID)[-1] == AuditEvent(
+        case_id=CASE_ID,
+        stage="escalated",
+        case_version=3,
+        occurred_at=NOW,
+        detail={"stage": "enrichment", "attempts": 3, "reason": TIMED_OUT},
+    )
+
+
+def test_state_manager_escalation_from_a_stale_version_is_refused(manager, results):
+    _run(manager, results, Stage.INTAKE)
+
+    with pytest.raises(StaleVersionError):
+        manager.escalate_case(
+            CASE_ID,
+            expected_version=1,
+            stage=Stage.ENRICHMENT,
+            reason=TIMED_OUT,
+            attempts=3,
+        )
+
+
+@pytest.mark.parametrize(
+    ("done", "failed"),
+    [
+        ((Stage.INTAKE,), Stage.INTAKE),
+        ((Stage.INTAKE,), Stage.RISK_SCORING),
+        (tuple(Stage), Stage.RECOMMENDATION),
+    ],
+    ids=["stage_already_done", "stage_not_reached", "case_already_finished"],
+)
+def test_state_manager_escalation_at_a_stage_that_is_not_next_is_refused(
+    manager, results, done, failed
+):
+    # Only the stage a case is waiting on can have failed.
+    record = _run(manager, results, *done)
+
+    with pytest.raises(StageOrderError):
+        _escalate(manager, record, failed)
+
+
+def test_state_manager_escalation_that_fails_part_way_changes_nothing(
+    manager, results, clock
+):
+    record = _run(manager, results, Stage.INTAKE)
+    clock.broken = True
+
+    with pytest.raises(RuntimeError, match="clock is broken"):
+        _escalate(manager, record, Stage.ENRICHMENT)
+
+    clock.broken = False
+    assert (manager.get_case(CASE_ID), len(manager.audit_trail(CASE_ID))) == (record, 2)
+
+
+def test_state_manager_stage_committed_after_an_escalation_clears_it(manager, results):
+    # A person, or a later run, got the failed stage through. The case is no
+    # longer waiting on anyone, and the trail still shows that it was.
+    record = _run(manager, results, Stage.INTAKE)
+    escalated = _escalate(manager, record, Stage.ENRICHMENT)
+
+    committed = manager.commit_stage(
+        CASE_ID,
+        expected_version=escalated.version,
+        stage=Stage.ENRICHMENT,
+        result=results[Stage.ENRICHMENT],
+    )
+
+    # Read back from the store, not only from what the write returned.
+    stored = manager.get_case(CASE_ID)
+    assert (
+        committed.escalation,
+        stored.escalation,
+        stored.status,
+        [event.stage for event in manager.audit_trail(CASE_ID)],
+    ) == (
+        None,
+        None,
+        CaseStatus.ENRICHMENT_DONE,
+        ["created", "intake", "escalated", "enrichment"],
+    )
+
+
+def test_state_manager_case_escalated_again_holds_the_latest_escalation(
+    manager, results
+):
+    record = _run(manager, results, Stage.INTAKE)
+    first = _escalate(manager, record, Stage.ENRICHMENT, attempts=3)
+
+    _escalate(manager, first, Stage.ENRICHMENT, attempts=1)
+
+    stored = manager.get_case(CASE_ID)
+    assert (stored.version, stored.escalation) == (
+        4,
+        Escalation(
+            stage=Stage.ENRICHMENT, reason=TIMED_OUT, attempts=1, escalated_at=NOW
+        ),
+    )
+
+
+def test_state_manager_lists_the_cases_waiting_on_a_person_longest_wait_first(
+    manager, clock
+):
+    # Three cases. The second is escalated first, the first an hour later,
+    # and the third is not escalated at all.
+    for case_id in ("case-001", "case-002", "case-003"):
+        manager.create_case(case_id, RAW)
+    for case_id, minutes_later in (("case-002", 0), ("case-001", 60)):
+        clock.now = NOW + timedelta(minutes=minutes_later)
+        manager.escalate_case(
+            case_id,
+            expected_version=1,
+            stage=Stage.INTAKE,
+            reason=TIMED_OUT,
+            attempts=3,
+        )
+
+    waiting = manager.escalated_cases()
+
+    assert [record.case_id for record in waiting] == ["case-002", "case-001"]
+
+
+def test_state_manager_case_that_gets_past_its_failed_stage_is_no_longer_waiting(
+    manager, results
+):
+    record = _run(manager, results)
+    escalated = _escalate(manager, record, Stage.INTAKE)
+    manager.commit_stage(
+        CASE_ID,
+        expected_version=escalated.version,
+        stage=Stage.INTAKE,
+        result=results[Stage.INTAKE],
+    )
+
+    assert manager.escalated_cases() == ()
+
+
 # ---------- The audit trail ----------
 
 
@@ -294,6 +475,22 @@ def test_case_record_status_ahead_of_its_results_raises_validation_error():
         )
 
 
+def test_case_record_escalated_at_a_stage_it_is_not_waiting_on_raises_validation_error():
+    with pytest.raises(ValidationError, match="not the stage"):
+        CaseRecord(
+            case_id=CASE_ID,
+            version=2,
+            status=CaseStatus.RECEIVED,
+            raw_application=RAW,
+            escalation=Escalation(
+                stage=Stage.RISK_SCORING,
+                reason=TIMED_OUT,
+                attempts=3,
+                escalated_at=NOW,
+            ),
+        )
+
+
 # ---------- PostgreSQL only: one transaction ----------
 
 
@@ -325,3 +522,33 @@ def test_postgres_state_manager_failed_audit_write_undoes_the_result(
     # The result was written first, then the audit write failed. The case
     # must be exactly as it was: both are saved, or neither is.
     assert manager.get_case(CASE_ID) == created
+
+
+@pytest.mark.integration
+def test_postgres_state_manager_failed_audit_write_undoes_the_escalation(monkeypatch):
+    database_url = os.environ.get("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("TEST_DATABASE_URL not set")
+    create_tables(database_url)
+    with psycopg.connect(database_url) as connection:
+        connection.execute("TRUNCATE audit_events, cases")
+    manager = PostgresStateManager(database_url, clock=lambda: NOW)
+    created = manager.create_case(CASE_ID, RAW)
+
+    def audit_store_is_down(connection, event):
+        raise RuntimeError("the audit event could not be written")
+
+    monkeypatch.setattr(postgres, "_insert_event", audit_store_is_down)
+    with pytest.raises(RuntimeError):
+        manager.escalate_case(
+            CASE_ID,
+            expected_version=1,
+            stage=Stage.INTAKE,
+            reason=TIMED_OUT,
+            attempts=3,
+        )
+
+    # A case must never be marked as escalated without the audit event that
+    # says so, nor the other way round.
+    assert manager.get_case(CASE_ID) == created
+

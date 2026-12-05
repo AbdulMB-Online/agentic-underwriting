@@ -6,14 +6,23 @@ manager, builds its agent's input from what earlier stages saved, runs the
 agent, and hands the result back to the state manager to commit. Every step
 leaves a trace, whether it succeeded or failed.
 
+A step that fails is handled, never passed on as a crash. It is retried
+when trying again can help, up to the retry policy's number of attempts.
+When it still fails, or fails in a way a retry cannot fix, the case is
+escalated to a person: it is marked in the case record with the stage, the
+reason and the number of attempts, no later stage runs, and no
+recommendation is produced.
+
 Because every result is saved as soon as its stage finishes, a run that
 stops part-way loses nothing: `resume` starts at the stage after the last
 one saved.
 """
 
-from collections.abc import Callable
+import logging
+import time
+from collections.abc import Callable, Mapping
 from functools import partial
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
@@ -31,29 +40,47 @@ from agentic_underwriting.contracts.risk import RiskScoringInput
 from agentic_underwriting.enrichment.lookups import Lookups
 from agentic_underwriting.model.interface import Model
 from agentic_underwriting.policy.rules import PolicyRules
+from agentic_underwriting.retry import RetryPolicy, worth_retrying
 from agentic_underwriting.state.manager import StateManager
-from agentic_underwriting.tracing.spans import pipeline_span, record_output
+from agentic_underwriting.tracing.sanitize import describe_error
+from agentic_underwriting.tracing.spans import (
+    pipeline_span,
+    record_escalation,
+    record_output,
+)
 from agentic_underwriting.tracing.tools import traced_lookups
 from agentic_underwriting.tracing.tracer import TraceStore, trace_step
+
+log = logging.getLogger(__name__)
 
 # One stage, made ready for a case: the input its agent is given, and the
 # agent's work on that input once it is handed a model.
 Step = tuple[BaseModel, Callable[[Model], BaseModel]]
 
 
-def _outcome(record: CaseRecord) -> dict[str, str]:
-    """How a run left the case: how far it came and, once decided, the decision."""
-    outcome = {"status": record.status.value}
+def _outcome(record: CaseRecord) -> dict[str, str | int]:
+    """How a run left the case: how far it came, and its decision or escalation."""
+    outcome: dict[str, str | int] = {"status": record.status.value}
     if record.recommendation is not None:
         outcome["decision"] = record.recommendation.decision.value
         outcome["colour"] = record.recommendation.colour.value
+    if record.escalation is not None:
+        outcome["escalated_at"] = record.escalation.stage.value
+        outcome["attempts"] = record.escalation.attempts
+        outcome["reason"] = record.escalation.reason
     return outcome
+
+
+def _seconds(wait: float) -> str:
+    return f"{wait:g} second{'' if wait == 1 else 's'}"
 
 
 class PipelineState(TypedDict):
     """What travels along the graph: which case is being worked on."""
 
     case_id: str
+    # Set by a stage that gave up on the case, so that no later stage runs.
+    escalated: NotRequired[bool]
 
 
 class Pipeline:
@@ -75,12 +102,20 @@ class Pipeline:
         model: Model,
         lookups: Lookups,
         rules: PolicyRules,
+        retry: RetryPolicy = RetryPolicy(),
+        sleep: Callable[[float], object] = time.sleep,
+        model_for: Mapping[Stage, Model] | None = None,
     ) -> None:
         self._state_manager = state_manager
         self._trace_store = trace_store
         self._model = model
+        # A stage named here calls this model, and every other stage calls
+        # `model`. It is how one agent alone is made to fail on purpose.
+        self._model_for = dict(model_for or {})
         self._lookups = traced_lookups(lookups)
         self._rules = rules
+        self._retry = retry
+        self._sleep = sleep
         self._steps: dict[Stage, Callable[[CaseRecord], Step]] = {
             Stage.INTAKE: self._intake,
             Stage.ENRICHMENT: self._enrichment,
@@ -97,13 +132,23 @@ class Pipeline:
     def resume(self, case_id: str) -> CaseRecord:
         """Run the stages a case has not yet finished.
 
-        An agent's error is passed on. Every stage that finished before it
-        stays saved.
+        A step that fails does not raise from here. The record that comes
+        back either holds a recommendation, or says in `escalation` which
+        stage could not be completed and why. Every stage that finished
+        stays saved, and running an escalated case again tries its failed
+        stage afresh.
         """
         with pipeline_span(case_id) as span:
             self._graph.invoke({"case_id": case_id})
             record = self._state_manager.get_case(case_id)
-            record_output(span, _outcome(record))
+            if record.escalation is None:
+                record_output(span, _outcome(record))
+            else:
+                record_escalation(
+                    span,
+                    _outcome(record),
+                    f"escalated to human review at {record.escalation.stage.value}",
+                )
         return record
 
     def _build_graph(
@@ -112,14 +157,16 @@ class Pipeline:
         graph = StateGraph(PipelineState)
         for stage in self.STAGES:
             graph.add_node(stage.value, partial(self._run_stage, stage))
-        # A run starts at the first stage the case has not finished.
-        graph.add_conditional_edges(START, self._next_stage)
-        for stage, following in zip(self.STAGES, self.STAGES[1:]):
-            graph.add_edge(stage.value, following.value)
-        graph.add_edge(self.STAGES[-1].value, END)
+        # A run starts at the first stage the case has not finished. After
+        # each stage it goes on to the next, or ends: when the case is
+        # finished, or when the stage gave up and escalated it.
+        for source in (START, *(stage.value for stage in self.STAGES)):
+            graph.add_conditional_edges(source, self._next_stage)
         return graph.compile()
 
     def _next_stage(self, state: PipelineState) -> str:
+        if state.get("escalated"):
+            return END
         record = self._state_manager.get_case(state["case_id"])
         stages_done = list(CaseStatus).index(record.status)
         if stages_done >= len(self.STAGES):
@@ -127,24 +174,80 @@ class Pipeline:
         return self.STAGES[stages_done].value
 
     def _run_stage(self, stage: Stage, state: PipelineState) -> PipelineState:
-        """One graph node: read the case, run the stage's agent, save the result."""
+        """One graph node: run the stage's agent and save its result, or escalate.
+
+        This is the retry-then-escalate rule. The agent is tried, and each
+        try leaves its own trace. A failure that another try can get past is
+        retried after a wait, until the attempts are used up. Then, or at
+        once for a failure a retry cannot fix, the case is escalated and the
+        run ends. Nothing is committed for a failed attempt, so trying again
+        cannot leave half a result behind.
+        """
         record = self._state_manager.get_case(state["case_id"])
-        agent_input, step = self._steps[stage](record)
-        result = trace_step(
-            self._trace_store,
-            case_id=record.case_id,
-            agent=stage,
-            agent_input=agent_input,
-            model=self._model,
-            step=step,
-        )
-        self._state_manager.commit_stage(
-            record.case_id,
-            expected_version=record.version,
-            stage=stage,
-            result=result,
-        )
-        return state
+        allowed = self._retry.max_attempts
+        attempt = 0
+        while True:
+            attempt += 1
+            attempted = (
+                f"case {record.case_id}: {stage.value} attempt {attempt} of {allowed}"
+            )
+            try:
+                agent_input, step = self._steps[stage](record)
+                result = trace_step(
+                    self._trace_store,
+                    case_id=record.case_id,
+                    agent=stage,
+                    agent_input=agent_input,
+                    model=self._model_for.get(stage, self._model),
+                    step=step,
+                    attempt=attempt,
+                )
+            except Exception as error:
+                # Every failure of a step ends up here, whatever raised it,
+                # so a failing agent can never crash the run.
+                reason = describe_error(error)
+                if worth_retrying(error) and attempt < allowed:
+                    wait = self._retry.wait_before(attempt + 1)
+                    log.warning(
+                        "%s failed: %s. Trying again in %s.",
+                        attempted,
+                        reason,
+                        _seconds(wait),
+                    )
+                    self._sleep(wait)
+                    continue
+                log.error(
+                    "%s failed: %s. %sEscalating the case to human review.",
+                    attempted,
+                    reason,
+                    ""
+                    if worth_retrying(error)
+                    else "This kind of failure is not retried. ",
+                )
+                self._state_manager.escalate_case(
+                    record.case_id,
+                    expected_version=record.version,
+                    stage=stage,
+                    reason=reason,
+                    attempts=attempt,
+                )
+                return {"case_id": record.case_id, "escalated": True}
+
+            if attempt > 1:
+                log.info(
+                    "case %s: %s succeeded on attempt %d of %d.",
+                    record.case_id,
+                    stage.value,
+                    attempt,
+                    allowed,
+                )
+            self._state_manager.commit_stage(
+                record.case_id,
+                expected_version=record.version,
+                stage=stage,
+                result=result,
+            )
+            return state
 
     def _intake(self, record: CaseRecord) -> Step:
         raw_application = record.raw_application

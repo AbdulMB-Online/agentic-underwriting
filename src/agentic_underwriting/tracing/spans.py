@@ -17,6 +17,8 @@ from typing import Any
 from opentelemetry import trace
 from opentelemetry.trace import Span, Status, StatusCode
 
+from agentic_underwriting.tracing.sanitize import describe_error
+
 PIPELINE_SPAN = "underwriting_pipeline"
 
 _KIND = "openinference.span.kind"
@@ -27,31 +29,50 @@ _tracer = trace.get_tracer("agentic_underwriting")
 
 
 @contextmanager
-def pipeline_span(case_id: str) -> Iterator[Span]:
-    """The span for one run of a case. Agent spans opened inside it sit under it.
+def _span(name: str, attributes: dict[str, Any]) -> Iterator[Span]:
+    """A span that an error passing through marks as failed, and no more.
 
-    An error that passes through marks the run failed.
+    OpenTelemetry would by default attach the error's message and stack
+    trace. Here the span gets only a safe description of the error: the
+    message of an error that was not raised by this code is left out, because
+    it can quote the values the error was about.
     """
     with _tracer.start_as_current_span(
-        PIPELINE_SPAN,
-        attributes={_KIND: "CHAIN", _CASE: case_id, "input.value": case_id},
+        name,
+        attributes=attributes,
+        record_exception=False,
+        set_status_on_exception=False,
+    ) as span:
+        try:
+            yield span
+        except Exception as error:
+            span.set_status(Status(StatusCode.ERROR, describe_error(error)))
+            raise
+
+
+@contextmanager
+def pipeline_span(case_id: str) -> Iterator[Span]:
+    """The span for one run of a case. Agent spans opened inside it sit under it."""
+    with _span(
+        PIPELINE_SPAN, {_KIND: "CHAIN", _CASE: case_id, "input.value": case_id}
     ) as span:
         yield span
 
 
 @contextmanager
 def agent_span(
-    case_id: str, agent: str, agent_input: dict[str, Any]
+    case_id: str, agent: str, agent_input: dict[str, Any], attempt: int = 1
 ) -> Iterator[Span]:
-    """The span for one agent step. An error that passes through marks it failed.
+    """The span for one attempt at an agent step.
 
     `agent_input` is sent as it is given, so it must already be sanitised.
     """
-    with _tracer.start_as_current_span(
+    with _span(
         agent,
-        attributes={
+        {
             _KIND: "AGENT",
             _CASE: case_id,
+            "attempt": attempt,
             "input.value": json.dumps(agent_input),
             "input.mime_type": _JSON,
         },
@@ -68,18 +89,17 @@ def tool_span(
     `tool_input` is sent as it is given, so it must already be sanitised. Its
     names are also shown as the parameters the tool takes.
 
-    A tool that raises marks the span failed with the kind of error only.
-    The error's message and stack trace are not sent, because a tool's error
-    can quote the values it was given.
+    A tool that raises marks the span failed with a safe description of the
+    error, as every span here does.
     """
     parameters = {
         "type": "object",
         "properties": {name: {"type": "string"} for name in tool_input},
         "required": list(tool_input),
     }
-    with _tracer.start_as_current_span(
+    with _span(
         tool,
-        attributes={
+        {
             _KIND: "TOOL",
             "tool.name": tool,
             "tool.description": description,
@@ -87,14 +107,8 @@ def tool_span(
             "input.value": json.dumps(tool_input),
             "input.mime_type": _JSON,
         },
-        record_exception=False,
-        set_status_on_exception=False,
     ) as span:
-        try:
-            yield span
-        except Exception as error:
-            span.set_status(Status(StatusCode.ERROR, type(error).__name__))
-            raise
+        yield span
 
 
 def record_output(span: Span, output: dict[str, Any]) -> None:
@@ -102,3 +116,15 @@ def record_output(span: Span, output: dict[str, Any]) -> None:
     span.set_attribute("output.value", json.dumps(output))
     span.set_attribute("output.mime_type", _JSON)
     span.set_status(StatusCode.OK)
+
+
+def record_escalation(span: Span, outcome: dict[str, Any], description: str) -> None:
+    """Mark a run's span as failed because its case was handed to a person.
+
+    The run itself did not crash. It is marked failed so that an escalated
+    case stands out among the runs, and its output says where and why.
+    """
+    span.set_attribute("output.value", json.dumps(outcome))
+    span.set_attribute("output.mime_type", _JSON)
+    span.set_status(Status(StatusCode.ERROR, description))
+

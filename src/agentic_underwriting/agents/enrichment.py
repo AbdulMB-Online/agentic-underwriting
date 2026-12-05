@@ -248,9 +248,13 @@ def _run(
         found: EvidenceRecord | None = source.find(
             **{name: inputs[name] for name in NEEDS[lookup]}
         )
-    except LookupUnavailableError as error:
+    except LookupUnavailableError:
+        # The gap is worded here, not by the lookup. A lookup is handed in
+        # from outside, and its own message can name the applicant.
         gaps[lookup] = EvidenceGap(
-            lookup=lookup, reason=GapReason.UNAVAILABLE, message=str(error)
+            lookup=lookup,
+            reason=GapReason.UNAVAILABLE,
+            message=f"{source.source} is unavailable",
         )
         return
     except Exception as error:

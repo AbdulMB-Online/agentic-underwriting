@@ -13,6 +13,8 @@ from agentic_underwriting.contracts.trace import StepTrace
 from agentic_underwriting.model.fake import FakeModel, ToolCalls
 from agentic_underwriting.model.interface import (
     Model,
+    ModelCutOffError,
+    ModelError,
     ModelUnavailableError,
     TokenUsage,
     Tool,
@@ -56,7 +58,7 @@ def _trace_step(model: Model, step: Callable[[Model], _Note]) -> StepTrace:
             clock=lambda: NOW,
             timer=lambda: next(readings),
         )
-    except ModelUnavailableError:
+    except ModelError:
         pass
     (trace,) = store.traces(CASE_ID)
     return trace
@@ -129,6 +131,29 @@ def test_trace_step_of_a_run_with_tools_that_fails_keeps_what_the_run_had_used()
         trace.output_tokens,
         trace.model,
     ) == ("ModelUnavailableError: down", 2, 100, 20, "fake-model")
+
+
+def test_trace_step_counts_the_tokens_of_a_reply_that_could_not_be_used():
+    # The adapter says what a reply cost even when it has to reject it.
+    cut_off = ModelCutOffError("the answer was cut off (max_tokens)")
+    cut_off.usage = USAGE
+    cut_off.model = "some-model"
+
+    trace = _trace_step(FakeModel(cut_off), _ask(1))
+
+    assert (
+        trace.error,
+        trace.model_calls,
+        trace.input_tokens,
+        trace.output_tokens,
+        trace.model,
+    ) == (
+        "ModelCutOffError: the answer was cut off (max_tokens)",
+        1,
+        100,
+        20,
+        "some-model",
+    )
 
 
 def test_trace_step_records_a_failed_step_with_its_error_and_what_it_had_used():
@@ -217,3 +242,52 @@ def test_trace_step_notes_the_name_and_street_it_meets_for_the_run_in_progress(s
         "full_name": {"Jamie Carter", "Jamie", "Carter"},
         "street": {"18 Monument Avenue"},
     }
+
+
+# ---------- A step whose trace cannot be written, or whose error is not ours ----------
+
+
+class _StoreThatIsDown(InMemoryTraceStore):
+    def record(self, trace: StepTrace) -> None:
+        raise ConnectionError("the trace store could not be reached")
+
+
+def _step_with(store: InMemoryTraceStore, model: FakeModel) -> _Note:
+    return trace_step(
+        store,
+        case_id=CASE_ID,
+        agent=Stage.INTAKE,
+        agent_input=_Note(text="asked"),
+        model=model,
+        step=_ask(1),
+    )
+
+
+def test_trace_step_whose_trace_cannot_be_written_still_returns_the_result():
+    # Losing a trace must not lose the case.
+    result = _step_with(_StoreThatIsDown(), FakeModel(_Note(text="answered")))
+
+    assert result == _Note(text="answered")
+
+
+def test_trace_step_whose_trace_cannot_be_written_still_raises_the_steps_own_error():
+    # The step's failure decides what happens next, not the trace store's.
+    with pytest.raises(ModelUnavailableError):
+        _step_with(_StoreThatIsDown(), FakeModel(ModelUnavailableError("down")))
+
+
+def test_trace_step_records_the_number_of_the_attempt():
+    store = InMemoryTraceStore()
+
+    trace_step(
+        store,
+        case_id=CASE_ID,
+        agent=Stage.INTAKE,
+        agent_input=_Note(text="asked"),
+        model=FakeModel(_Note(text="answered")),
+        step=_ask(1),
+        attempt=2,
+    )
+
+    assert store.traces(CASE_ID)[0].attempt == 2
+

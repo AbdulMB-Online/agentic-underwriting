@@ -55,9 +55,22 @@ class ToolRunReply:
 class ModelError(Exception):
     """The model gave no usable answer.
 
-    When a run with tools fails part-way, the error says what the run had
-    used: `requests` counts every request made, the failed one included, and
-    `usage` and `model` come from the requests that were answered before it.
+    The message of a model error is recorded: in traces, in spans, and in
+    the case record when a case is escalated. So it is made only of words
+    written in this code, numbers, and names that cannot hold an
+    applicant's details: a status, the name of a kind of error, a field of
+    the request, the ID of a request. Text that the model or the service
+    wrote never goes into it.
+
+    A failure can still have cost something, and the error says what:
+
+    - A reply that arrived but could not be used, because it was refused,
+      cut off or not in the shape asked for, was paid for. `usage` and
+      `model` are those of that reply.
+    - When a run with tools fails part-way, `requests` counts every request
+      made, the failed one included, and `usage` is the total of every reply
+      that arrived.
+    - A request that got no reply at all leaves `usage` empty.
     """
 
     requests: int = 1
@@ -85,7 +98,16 @@ class ModelRequestRejectedError(ModelError):
     """The service turned the request down, for example a wrong key or model name.
 
     This is a setup fault. Trying again will not help.
+
+    `service_message` is what the service said about it. It is kept apart
+    from the error's own message because the service wrote it, and it can
+    quote the request. It is there for a developer holding the error, and
+    is never recorded.
     """
+
+    def __init__(self, message: str, *, service_message: str | None = None) -> None:
+        super().__init__(message)
+        self.service_message = service_message
 
 
 class Model(Protocol):

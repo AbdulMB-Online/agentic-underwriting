@@ -10,7 +10,7 @@ from agentic_underwriting.agents.risk_scoring import RiskExplanationDraft
 from agentic_underwriting.contracts.application import RawApplication
 from agentic_underwriting.contracts.case import CaseStatus, Stage
 from agentic_underwriting.contracts.enrichment import Lookup
-from agentic_underwriting.enrichment.lookups import Lookups
+from agentic_underwriting.enrichment.lookups import LookupUnavailableError, Lookups
 from agentic_underwriting.contracts.risk import RiskFactor
 from agentic_underwriting.enrichment.mock import (
     MOCK_DATA_PATH,
@@ -21,6 +21,7 @@ from agentic_underwriting.model.fake import FakeModel, ToolCalls
 from agentic_underwriting.model.interface import ModelUnavailableError, TokenUsage
 from agentic_underwriting.pipeline import Pipeline
 from agentic_underwriting.policy.rules import HO3_V2_PATH, load_rules
+from agentic_underwriting.retry import RetryPolicy
 from agentic_underwriting.state.memory import InMemoryStateManager
 from agentic_underwriting.tracing.tracer import InMemoryTraceStore
 
@@ -134,13 +135,18 @@ def _pipeline(
     traces: InMemoryTraceStore | None = None,
     lookups: Lookups | None = None,
 ) -> Pipeline:
-    """A pipeline whose model gives the canned replies, in the order asked."""
+    """A pipeline whose model gives the canned replies, in the order asked.
+
+    A step that fails is not tried again here. Retrying and escalating have
+    their own tests, in test_failure_handling.py.
+    """
     return Pipeline(
         state_manager=state,
         trace_store=traces or InMemoryTraceStore(),
         model=FakeModel(*replies, usage=USAGE),
         lookups=lookups or mock_lookups(load_mock_data(MOCK_DATA_PATH)),
         rules=load_rules(HO3_V2_PATH),
+        retry=RetryPolicy(max_attempts=1),
     )
 
 
@@ -226,16 +232,14 @@ def test_pipeline_leaves_an_audit_event_for_each_step(state):
 def test_pipeline_failed_step_keeps_the_steps_before_it(state):
     pipeline = _pipeline(state, _intake_reply(), ModelUnavailableError("down"))
 
-    with pytest.raises(ModelUnavailableError):
-        pipeline.submit(CASE_ID, RAW)
+    pipeline.submit(CASE_ID, RAW)
 
     assert state.get_case(CASE_ID).status is CaseStatus.INTAKE_DONE
 
 
 def test_pipeline_resumes_at_the_step_after_the_last_one_saved(state):
     failing = _pipeline(state, _intake_reply(), ModelUnavailableError("down"))
-    with pytest.raises(ModelUnavailableError):
-        failing.submit(CASE_ID, RAW)
+    failing.submit(CASE_ID, RAW)
     # No intake reply is on hand. If intake ran again, it would be handed a
     # reply of the wrong kind and fail.
     resumed = _pipeline(state, *REPLIES[1:])
@@ -343,17 +347,27 @@ class _BrokenLookup:
 
     source = "mock_property_records"
 
+    def __init__(self, kind: type[Exception]) -> None:
+        self._kind = kind
+
     def find(self, **inputs: str) -> Any:
-        raise RuntimeError(f"no parser for the record of {inputs['street']}")
+        raise self._kind(f"no record could be read for {inputs['street']}")
 
 
-def test_pipeline_lookup_that_fails_unexpectedly_is_contained_and_leaks_nothing(
-    state, traces, spans
+@pytest.mark.parametrize(
+    "kind",
+    [RuntimeError, LookupUnavailableError],
+    ids=["an_error_no_source_should_raise", "the_error_a_source_raises_when_down"],
+)
+def test_pipeline_lookup_whose_error_quotes_the_applicant_is_contained_and_leaks_nothing(
+    state, traces, spans, kind
 ):
+    # Whoever writes a lookup words its errors. Neither kind is trusted to
+    # leave the applicant's details out.
     working = mock_lookups(load_mock_data(MOCK_DATA_PATH))
     one_broken = Lookups(
         address=working.address,
-        property_record=_BrokenLookup(),
+        property_record=_BrokenLookup(kind),
         hazard=working.hazard,
         claims=working.claims,
     )
@@ -380,8 +394,7 @@ def test_pipeline_failed_step_leaves_a_trace_that_names_the_error(state, traces)
         state, _intake_reply(), ModelUnavailableError("down"), traces=traces
     )
 
-    with pytest.raises(ModelUnavailableError):
-        pipeline.submit(CASE_ID, RAW)
+    pipeline.submit(CASE_ID, RAW)
 
     assert [(trace.agent, trace.error) for trace in traces.traces(CASE_ID)] == [
         (Stage.INTAKE, None),

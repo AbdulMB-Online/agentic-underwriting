@@ -120,6 +120,31 @@ def test_format_trace_lists_the_tool_calls_of_a_step_and_how_each_ended():
     ]
 
 
+def test_format_trace_numbers_the_attempts_of_a_step_that_was_tried_again():
+    first = _trace(agent=Stage.RISK_SCORING, output=None, error="timed out")
+    second = _trace(agent=Stage.RISK_SCORING, attempt=2)
+
+    report = format_trace((_trace(), first, second))
+
+    lines = _lines(report)
+    started = "started 2026-12-04 09:00:00 UTC"
+    # A step that ran once says nothing about attempts.
+    assert [line for line in lines if started in line] == [
+        started,
+        f"attempt 1, {started}",
+        f"attempt 2, {started}",
+    ]
+
+
+def test_format_trace_totals_say_how_many_attempts_the_steps_took():
+    first = _trace(agent=Stage.RISK_SCORING, output=None, error="timed out")
+    second = _trace(agent=Stage.RISK_SCORING, attempt=2)
+
+    report = format_trace((_trace(), first, second))
+
+    assert _lines(report)[-1].startswith("Total: 2 steps in 3 attempts, ")
+
+
 # ---------- The cost and latency report ----------
 
 PRICES = {"some-model": Price(input=2.0, output=10.0)}

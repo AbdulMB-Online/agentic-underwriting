@@ -1,6 +1,7 @@
 """Reports: stored traces, and what they add up to, as text a person can read."""
 
 import json
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from statistics import mean
 from typing import Any
@@ -18,15 +19,22 @@ def format_trace(traces: Sequence[StepTrace], *, full: bool = False) -> str:
 
     A short report leaves out empty values and cuts long text. A full report
     shows every input and output exactly as recorded, which is sanitised.
+
+    A step that failed and was tried again has one block for each attempt,
+    and each of those says which attempt it was.
     """
+    tries = Counter(trace.agent for trace in traces)
     lines: list[str] = []
     for number, trace in enumerate(traces, start=1):
-        lines += _step(number, trace, full=full)
+        lines += _step(number, trace, full=full, tried_again=tries[trace.agent] > 1)
         lines.append("")
     if not full:
         lines += ["Empty values are left out and long text is cut short.", ""]
+    steps = _count(len(tries), "step")
+    if len(traces) > len(tries):
+        steps += f" in {_count(len(traces), 'attempt')}"
     lines.append(
-        f"Total: {_count(len(traces), 'step')}, "
+        f"Total: {steps}, "
         f"{sum(trace.duration_ms for trace in traces):,.0f} ms, "
         f"{_count(sum(trace.model_calls for trace in traces), 'model call')}, "
         f"{_tokens(traces)}"
@@ -34,7 +42,10 @@ def format_trace(traces: Sequence[StepTrace], *, full: bool = False) -> str:
     return "\n".join(lines)
 
 
-def _step(number: int, trace: StepTrace, *, full: bool) -> list[str]:
+def _step(
+    number: int, trace: StepTrace, *, full: bool, tried_again: bool
+) -> list[str]:
+    started = f"started {trace.started_at:%Y-%m-%d %H:%M:%S %Z}"
     lines = [
         f"[{number}] {trace.agent.value:<15}"
         f"{'ok' if trace.error is None else 'FAILED':<8}"
@@ -42,7 +53,7 @@ def _step(number: int, trace: StepTrace, *, full: bool) -> list[str]:
         f"{_count(trace.model_calls, 'model call')}   "
         f"{_tokens([trace])}   "
         f"{trace.model or 'no answer'}",
-        f"    started {trace.started_at:%Y-%m-%d %H:%M:%S %Z}",
+        f"    attempt {trace.attempt}, {started}" if tried_again else f"    {started}",
     ]
     if trace.tool_calls:
         lines.append("    tool calls:")

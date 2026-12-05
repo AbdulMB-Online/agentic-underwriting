@@ -170,7 +170,7 @@ So a case costs between about 4.0 and 5.2 cents depending on how long its docume
 Two conditions come with that:
 
 - **The budget must allow for bad moments.** Nine runs in one sitting say nothing about the slowest one case in a hundred, and the model service was nearly twice as slow on one step at one time of day as at another. Before promising a response time to anyone, the measurement should be repeated with a larger set and at different times.
-- **A retry costs its step's time again.** If a step fails and is tried again, the case takes that much longer: between about 2.5 and 4.5 seconds, depending on the step.
+- **A retry costs its step's time again.** If a step fails and is tried again, the case takes that much longer: between about 2.5 and 4.5 seconds, depending on the step, plus the wait before the retry, which is 1 second and then 2.
 
 ## Overnight batch
 

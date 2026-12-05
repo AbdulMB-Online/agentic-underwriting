@@ -1,4 +1,10 @@
-from agentic_underwriting.tracing.sanitize import identifying_values, sanitized
+from agentic_underwriting.enrichment.lookups import LookupUnavailableError
+from agentic_underwriting.model.interface import ModelUnavailableError
+from agentic_underwriting.tracing.sanitize import (
+    describe_error,
+    identifying_values,
+    sanitized,
+)
 
 
 def test_sanitized_masks_the_name_and_street_wherever_they_are_nested():
@@ -83,3 +89,32 @@ def test_identifying_values_are_the_name_with_its_longer_parts_and_the_street():
         "full_name": {"Jo Ann Carter", "Ann", "Carter"},
         "street": {"18 Monument Avenue"},
     }
+
+
+def test_identifying_values_are_found_inside_a_list_of_documents():
+    documents = [{"full_name": "Jamie Carter"}, {"street": "18 Monument Avenue"}]
+
+    assert identifying_values(documents) == {
+        "full_name": {"Jamie Carter", "Jamie", "Carter"},
+        "street": {"18 Monument Avenue"},
+    }
+
+
+def test_describe_error_keeps_the_message_of_a_model_error_only():
+    # A model error's message is worded in this code, and its tests check
+    # that nothing else gets into it. Every other error is worded by whoever
+    # raised it, so only its kind is kept.
+    quoting = "no reply for 100 Example Street"
+
+    described = [
+        describe_error(ModelUnavailableError("the model service failed (status 529)")),
+        describe_error(LookupUnavailableError(quoting)),
+        describe_error(ValueError(quoting)),
+    ]
+
+    assert described == [
+        "ModelUnavailableError: the model service failed (status 529)",
+        "LookupUnavailableError (message withheld)",
+        "ValueError (message withheld)",
+    ]
+

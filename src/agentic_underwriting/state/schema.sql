@@ -16,6 +16,12 @@ CREATE TABLE IF NOT EXISTS cases (
     updated_at       TIMESTAMPTZ NOT NULL
 );
 
+-- Set while a case is waiting on a person because its next stage failed:
+-- the stage, the reason and the number of attempts. Added after the table
+-- was first created, so it is added here to a table that may already exist.
+ALTER TABLE cases
+    ADD COLUMN IF NOT EXISTS escalation JSONB;
+
 CREATE TABLE IF NOT EXISTS audit_events (
     event_id      BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     case_id       TEXT NOT NULL REFERENCES cases (case_id),
@@ -52,3 +58,7 @@ CREATE INDEX IF NOT EXISTS step_traces_by_case ON step_traces (case_id, trace_id
 -- first created, so it is added here to a table that may already exist.
 ALTER TABLE step_traces
     ADD COLUMN IF NOT EXISTS tool_calls JSON NOT NULL DEFAULT '[]';
+
+-- Which try at the step a trace is for. A failed step may be tried again.
+ALTER TABLE step_traces
+    ADD COLUMN IF NOT EXISTS attempt INTEGER NOT NULL DEFAULT 1;
