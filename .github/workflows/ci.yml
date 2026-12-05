@@ -84,13 +84,13 @@ jobs:
         if: failure()
         run: docker compose logs
 
-  # Runs the agents against the real model services. It costs a few cents a
-  # run and depends on two outside services, so it does not run on a pull
-  # request: only once a change is on main, or when started by hand. The keys
-  # are repository secrets, set under Settings, Secrets and variables, Actions.
+  # Runs the agents against the real model services, at a few cents a run.
+  # The keys are repository secrets, set under Settings, Secrets and
+  # variables, Actions. A pull request from a fork cannot read them, so the
+  # job is left out there.
   live-evals:
     name: live-evals
-    if: github.event_name != 'pull_request'
+    if: github.event.pull_request.head.repo.fork != true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:

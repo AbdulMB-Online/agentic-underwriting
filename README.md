@@ -443,7 +443,7 @@ The live checks call the real model through the adapter. For the intake agent th
 uv run --env-file .env pytest -m "live and paid" -rP
 ```
 
-In GitHub Actions the `live-evals` job runs the same checks once a change is on `main`, or when the workflow is started by hand from the Actions tab. It never runs on a pull request and is not a required check. It reads two repository secrets, `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, and fails when either is not set, so a run that skipped every check cannot pass.
+In GitHub Actions the `live-evals` job runs the same checks on every pull request to `main`, on `main` itself, and when the workflow is started by hand from the Actions tab. It is left out for a pull request from a fork, which cannot read the secrets. It reads two repository secrets, `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, and fails when either is not set, so a run that skipped every check cannot pass.
 
 ## Playground
 
