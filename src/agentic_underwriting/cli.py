@@ -86,7 +86,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     print()
     print(format_trace(trace_store.traces(case_id), full=options.full))
     if phoenix is not None:
-        print(f"\nThis run can also be browsed in Phoenix at {phoenix}")
+        print(f"\nThis run can also be browsed in Phoenix. It was sent to {phoenix}")
     return 0 if stopped_by is None else 1
 
 

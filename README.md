@@ -90,6 +90,8 @@ The mocked sources can be reached in two ways. The agent cannot tell which it wa
 
 ### Mock server
 
+`docker compose up -d` runs the mock server as the `mock-services` container. To run it directly on this machine instead, stop that container first, because both use port 8600:
+
 ```bash
 uv run uvicorn --factory --port 8600 \
     agentic_underwriting.enrichment.mock_server:create_app_from_environment
@@ -289,7 +291,7 @@ Every model call goes through one narrow interface with two methods.
 ## Requirements
 
 - [uv](https://docs.astral.sh/uv/), which installs Python 3.12 and the project dependencies.
-- [Docker](https://www.docker.com/), to run PostgreSQL and Phoenix. The unit tests do not need it.
+- [Docker](https://www.docker.com/), to run PostgreSQL, Phoenix and the application's own containers. The unit tests do not need it.
 
 ## Setup
 
@@ -297,15 +299,38 @@ Every model call goes through one narrow interface with two methods.
 uv sync
 ```
 
-Start the database and Phoenix:
+Copy `.env.example` to `.env` and fill in the key. The `.env` file is git-ignored.
+
+Build the application's image and start everything:
 
 ```bash
-docker compose up -d
+docker compose up -d --build
 ```
 
-This runs two containers. PostgreSQL 17 has two databases: `underwriting` for case records and traces, and `underwriting_test` for the integration tests. Phoenix shows the traces of each run at `http://localhost:6006`. `docker compose down` stops both and keeps the data.
+| Service | What it is | Where |
+|---|---|---|
+| `postgres` | PostgreSQL 17, with two databases: `underwriting` for case records and traces, and `underwriting_test` for the integration tests | `localhost:5432` |
+| `phoenix` | Shows the traces of each run | `http://localhost:6006` |
+| `mock-services` | The mock server that answers the enrichment lookups | `http://localhost:8600` |
+| `playground` | The page for trying an application by hand | `http://localhost:8501` |
 
-Copy `.env.example` to `.env` and fill in the key. The `.env` file is git-ignored.
+Every port is published to this machine only. `docker compose down` stops everything and keeps the data. To start only the two ready-made services, name them: `docker compose up -d postgres phoenix`.
+
+### Running a case in a container
+
+The mock server, the playground and the command line all run from one image, built from the `Dockerfile`. Running a case is a command, not a service:
+
+```bash
+docker compose run --rm cli run playground/samples/approve_clean_application.txt
+docker compose run --rm cli trace CASE_ID
+```
+
+- The sample documents are inside the image, under `playground/samples/`.
+- The key and the model name are taken from `.env` and passed to the container by name. Nothing else in that file reaches a container, and `.env` is never part of the image.
+- Inside the containers the database, the mock server and Phoenix are reached by their service names. `compose.yaml` sets those addresses, so the ones in `.env` apply only to commands run directly on this machine.
+- The image holds the application and its dependencies, and runs as an ordinary user. Tests and development tools are not in it.
+
+Everything in this README that starts with `uv run` still works directly on this machine, against the same containers.
 
 | Setting | Purpose |
 |---|---|
@@ -333,7 +358,7 @@ uv run --env-file .env pytest -m "integration and not eval and not paid and not 
 
 Without `TEST_DATABASE_URL` the database tests are skipped with a reason.
 
-GitHub Actions runs all three commands on every pull request to `main`, with its own PostgreSQL service for the integration tests.
+GitHub Actions runs all three commands on every pull request to `main`, with its own PostgreSQL service for the integration tests. A second job builds the image from the `Dockerfile` and starts the mock server and the playground from it, so an image that does not build or does not start fails the pull request.
 
 The live checks call the real model through the adapter. For the intake agent they send one typed submission, one uploaded document, and the same document with an instruction planted in it. For the enrichment agent they plan the lookups for two cases against the mocked sources. For the risk scoring agent they explain two computed scores. For the recommendation agent they review three assessed cases. They are never part of continuous integration, and each run makes a handful of small paid requests:
 
@@ -344,6 +369,8 @@ uv run --env-file .env pytest -m "live and paid" -rP
 ## Playground
 
 A page for trying an application by hand. It shows what the policy engine returns: unanswered questions, eligibility findings, the score with its parts, and any assumption used.
+
+`docker compose up -d` runs it as the `playground` container. To run it directly on this machine instead, stop that container first, because both use port 8501:
 
 ```bash
 uv run --env-file .env --group ui streamlit run playground/app.py
@@ -360,7 +387,7 @@ If `MOCK_SERVICES_URL` is set, start the mock server first, in a second terminal
 
 Sample documents to upload are in `playground/samples/`, with a short guide to what each one produces: one that is approved, one that is declined, and three that are referred (an application with reported damage, as text and as a PDF, the same application with an instruction planted in it, and a short letter that is not an application).
 
-The page holds no rules of its own and is a developer aid. Streamlit is installed only by the `ui` group, so the default install and continuous integration do not need it.
+The page holds no rules of its own and is a developer aid. Streamlit is installed only by the `ui` group, so the default install and the test job in continuous integration do not need it. The image includes it.
 
 ## Layout
 
@@ -384,7 +411,9 @@ The page holds no rules of its own and is a developer aid. Streamlit is installe
 | `tests/integration/` | Tests that start the mock server on a local port |
 | `tests/state/` | One suite run against every state manager: in memory as a unit test, PostgreSQL as an integration test |
 | `tests/tracing/` | One suite run against every trace store, in the same way |
-| `compose.yaml` | Starts PostgreSQL and Phoenix in Docker |
+| `Dockerfile` | Builds the one image the mock server, the playground and the command line run from |
+| `.dockerignore` | Lists the only files that may enter the image |
+| `compose.yaml` | Starts PostgreSQL, Phoenix, the mock server and the playground, and runs the command line |
 | `tests/live/` | Checks that call the real model; run by hand only |
 | `.env.example` | The settings a real model call needs, without values |
 | `.github/workflows/ci.yml` | Continuous integration workflow |

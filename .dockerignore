@@ -1,0 +1,13 @@
+# Nothing reaches the image unless it is listed here. That keeps local
+# settings, keys, caches and tests out of it by default.
+*
+
+!pyproject.toml
+!uv.lock
+!README.md
+!src
+!playground/app.py
+!playground/samples
+
+**/__pycache__
+**/*.py[cod]

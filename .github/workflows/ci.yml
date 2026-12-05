@@ -56,3 +56,28 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql://underwriting:underwriting@localhost:5432/underwriting_test
         run: uv run pytest -m "integration and not eval and not paid and not live"
+
+  # Builds the image from the Dockerfile and starts the parts of the
+  # application that need no key. It reaches nothing outside the runner
+  # except to download base images and dependencies.
+  image:
+    name: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # `--wait` succeeds only when each service reports itself healthy, so
+      # an image that builds but cannot start fails here.
+      - name: Build the image and start the mock server and the playground
+        run: docker compose up --detach --build --wait mock-services playground
+
+      - name: Check the command line starts
+        run: docker compose run --rm --no-deps cli --help
+
+      - name: Show container logs
+        if: failure()
+        run: docker compose logs
