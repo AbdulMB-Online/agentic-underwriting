@@ -6,6 +6,7 @@ turns each response, or failure, into what the model interface promises.
 """
 
 import os
+import re
 from collections.abc import Callable, Sequence
 from typing import Any, Literal
 
@@ -34,6 +35,57 @@ DEFAULT_MAX_TOKENS = 16_000
 REQUEST_TIMEOUT_SECONDS = 60.0
 
 _RAN_OUT_OF_ROOM = ("max_tokens", "model_context_window_exceeded")
+# What one of the service's fixed values looks like: a single plain word.
+_PLAIN_WORD = re.compile(r"[a-z][a-z0-9_]{0,39}")
+# The fields a request can have at its top level, and the shape of a path
+# from one of them into the request, such as `messages.0.content`.
+_REQUEST_FIELDS = frozenset(
+    {
+        "model",
+        "max_tokens",
+        "system",
+        "messages",
+        "tools",
+        "tool_choice",
+        "output_config",
+        "thinking",
+        "metadata",
+        "stop_sequences",
+        "stream",
+    }
+)
+_FIELD_PATH = re.compile(r"[a-z_]+(?:\.[a-z0-9_]+){0,10}")
+# The names the parts of a request have below its top level. A path may
+# also hold a position in a list, which is a small number.
+_REQUEST_PARTS = frozenset(
+    {
+        "role",
+        "content",
+        "type",
+        "text",
+        "id",
+        "name",
+        "input",
+        "tool_use_id",
+        "is_error",
+        "signature",
+        "source",
+        "data",
+        "cache_control",
+        "description",
+        "input_schema",
+        "properties",
+        "required",
+        "items",
+        "strict",
+        "effort",
+        "format",
+        "schema",
+    }
+)
+_LONGEST_POSITION = 3
+# The shape of the ID the service gives each request.
+_REQUEST_ID = re.compile(r"req_[A-Za-z0-9]{1,60}")
 _WORTH_TRYING_AGAIN = (408, 409, 429)
 
 
@@ -67,25 +119,26 @@ class AnthropicModel:
                 },
             },
         )
-        if response.stop_reason != "end_turn":
-            raise ModelInvalidOutputError(
-                f"the model stopped for an unexpected reason ({response.stop_reason})"
-            )
+        try:
+            if response.stop_reason != "end_turn":
+                raise ModelInvalidOutputError(
+                    "the model stopped for an unexpected reason "
+                    f"({_plain_word(response.stop_reason)})"
+                )
 
-        # A response can open with a thinking block, so text is found by type.
-        text = next(
-            (block.text for block in response.content if block.type == "text"), None
-        )
-        if text is None:
-            raise ModelInvalidOutputError("the response held no text")
-        return ModelReply(
-            output=_parsed(text, output_type),
-            usage=TokenUsage(
-                input_tokens=response.usage.input_tokens,
-                output_tokens=response.usage.output_tokens,
-            ),
-            model=response.model,
-        )
+            # A response can open with a thinking block, so text is found by type.
+            text = next(
+                (block.text for block in response.content if block.type == "text"),
+                None,
+            )
+            if text is None:
+                raise ModelInvalidOutputError("the response held no text")
+            output = _parsed(text, output_type)
+        except ModelError as error:
+            # The reply arrived and was paid for, whatever was wrong with it.
+            _carry_cost(error, response)
+            raise
+        return ModelReply(output=output, usage=_usage(response), model=response.model)
 
     def run_tools(
         self,
@@ -131,7 +184,7 @@ class AnthropicModel:
                 if response.stop_reason != "tool_use":
                     raise ModelInvalidOutputError(
                         "the model stopped for an unexpected reason "
-                        f"({response.stop_reason})"
+                        f"({_plain_word(response.stop_reason)})"
                     )
 
                 # The model's whole turn goes back unchanged, thinking
@@ -150,12 +203,15 @@ class AnthropicModel:
                 if finished():
                     break
         except ModelError as error:
-            # The requests answered before the failure were still paid for.
+            # The replies before the failure were still paid for, and so was
+            # the failed one if it was a reply that could not be used.
+            failed = error.usage or TokenUsage(input_tokens=0, output_tokens=0)
             error.requests = requests
             error.usage = TokenUsage(
-                input_tokens=input_tokens, output_tokens=output_tokens
+                input_tokens=input_tokens + failed.input_tokens,
+                output_tokens=output_tokens + failed.output_tokens,
             )
-            error.model = answered_by
+            error.model = answered_by or error.model
             raise
 
         return ToolRunReply(
@@ -176,9 +232,22 @@ class AnthropicModel:
                 raise ModelUnavailableError(
                     f"the model service failed (status {status})"
                 ) from error
+            # The message names the kind of rejection, the field of the
+            # request the service objected to and the ID it gave the request.
+            # What the service wrote about it can quote the request, so it
+            # stays off the message and is only carried alongside.
+            said = _what_the_service_said(error)
+            known = [f"status {status}, {type(error).__name__}"]
+            field = _field_named(said)
+            if field is not None:
+                known.append(f"field: {field}")
+            if isinstance(error.request_id, str) and _REQUEST_ID.fullmatch(
+                error.request_id
+            ):
+                known.append(f"request: {error.request_id}")
             raise ModelRequestRejectedError(
-                f"the model service rejected the request (status {status}): "
-                f"{error.message}"
+                f"the model service rejected the request ({'; '.join(known)})",
+                service_message=said,
             ) from error
         except anthropic.APIError as error:
             raise ModelUnavailableError(
@@ -192,11 +261,78 @@ class AnthropicModel:
         # response is a normal response whose content cannot be trusted.
         if response.stop_reason == "refusal":
             details = response.stop_details
-            category = details.category if details else None
-            raise ModelRefusedError(f"the model declined to answer ({category})")
+            category = _plain_word(details.category) if details else None
+            raise _carry_cost(
+                ModelRefusedError(f"the model declined to answer ({category})"),
+                response,
+            )
         if response.stop_reason in _RAN_OUT_OF_ROOM:
-            raise ModelCutOffError(f"the answer was cut off ({response.stop_reason})")
+            raise _carry_cost(
+                ModelCutOffError(f"the answer was cut off ({response.stop_reason})"),
+                response,
+            )
         return response
+
+
+def _plain_word(value: object) -> str:
+    """A value the service sent, if it is one plain word, as its fixed values are.
+
+    Such a value is repeated in an error's message. Anything else could be
+    text of any kind, so it is not.
+    """
+    if isinstance(value, str) and _PLAIN_WORD.fullmatch(value):
+        return value
+    return "unrecognised"
+
+
+def _what_the_service_said(error: anthropic.APIStatusError) -> str:
+    """The service's own words about a request it turned down."""
+    body = error.body
+    inner = body.get("error") if isinstance(body, dict) else None
+    words = inner.get("message") if isinstance(inner, dict) else None
+    return words if isinstance(words, str) else error.message
+
+
+def _field_named(said: str) -> str | None:
+    """The field of the request a rejection points at, when the service names one.
+
+    The service opens such a message with a path into the request and a
+    colon, as in `messages.0.content: ...`. A path made of a request's own
+    field names and positions is safe to repeat, but the path is still text
+    the service wrote. So it must start at a field a request has, and it is
+    kept only as far as every part is a known name of a request part or a
+    position in a list. It is cut at the first part that is neither. What
+    follows the colon is never taken: it can quote the request.
+    """
+    path, colon, _ = said.partition(":")
+    if not colon or not _FIELD_PATH.fullmatch(path):
+        return None
+    first, *rest = path.split(".")
+    if first not in _REQUEST_FIELDS:
+        return None
+    known = [first]
+    for part in rest:
+        is_position = part.isdecimal() and len(part) <= _LONGEST_POSITION
+        if not (is_position or part in _REQUEST_PARTS):
+            break
+        known.append(part)
+    return ".".join(known)
+
+
+def _usage(response: anthropic.types.Message) -> TokenUsage:
+    return TokenUsage(
+        input_tokens=response.usage.input_tokens,
+        output_tokens=response.usage.output_tokens,
+    )
+
+
+def _carry_cost[Error: ModelError](
+    error: Error, response: anthropic.types.Message
+) -> Error:
+    """Put on an error what the reply behind it cost, and hand the error back."""
+    error.usage = _usage(response)
+    error.model = response.model
+    return error
 
 
 def _tool_result(call_id: str, tool: Tool | None, name: str) -> dict[str, Any]:
@@ -236,5 +372,7 @@ def anthropic_model_from_environment() -> AnthropicModel:
     ]
     if missing:
         raise RuntimeError(f"{' and '.join(missing)} must be set. See .env.example.")
-    client = anthropic.Anthropic(timeout=REQUEST_TIMEOUT_SECONDS)
+    # The SDK would retry a failed request twice by itself. Retries belong to
+    # the pipeline's retry policy, where each one is counted and traced.
+    client = anthropic.Anthropic(timeout=REQUEST_TIMEOUT_SECONDS, max_retries=0)
     return AnthropicModel(client, model=os.environ[MODEL_SETTING])

@@ -74,9 +74,9 @@ class InMemoryTraceStore:
 class MeteredModel:
     """A model that counts the calls made through it and the tokens they used.
 
-    A call that fails is counted as a call. It adds no tokens, because a
-    failed call reports none. A run with tools that fails part-way adds what
-    its answered requests used.
+    A call that fails is counted as a call, and adds whatever the error says
+    it cost: a reply that could not be used was still paid for, and so was
+    every reply of a run with tools before the one that failed.
     """
 
     def __init__(self, model: Model) -> None:
@@ -90,9 +90,13 @@ class MeteredModel:
         self, *, instructions: str, content: str, output_type: type[Output]
     ) -> ModelReply[Output]:
         self.calls += 1
-        reply = self._model.generate(
-            instructions=instructions, content=content, output_type=output_type
-        )
+        try:
+            reply = self._model.generate(
+                instructions=instructions, content=content, output_type=output_type
+            )
+        except ModelError as error:
+            self._count_what_a_failure_cost(error)
+            raise
         # The prompt and the reply can name the applicant even when the step's
         # own result does not, so both are noted for masking.
         remember_identifying_values(content, reply.output.model_dump(mode="json"))
@@ -119,18 +123,20 @@ class MeteredModel:
                 finished=finished,
             )
         except ModelError as error:
-            # A run that failed part-way had still used what the error says.
             self.calls += error.requests
-            if error.usage is not None:
-                self.input_tokens += error.usage.input_tokens
-                self.output_tokens += error.usage.output_tokens
-            self.model = error.model or self.model
+            self._count_what_a_failure_cost(error)
             raise
         self.calls += reply.requests
         self.input_tokens += reply.usage.input_tokens
         self.output_tokens += reply.usage.output_tokens
         self.model = reply.model
         return reply
+
+    def _count_what_a_failure_cost(self, error: ModelError) -> None:
+        if error.usage is not None:
+            self.input_tokens += error.usage.input_tokens
+            self.output_tokens += error.usage.output_tokens
+        self.model = error.model or self.model
 
 
 def trace_step[Result: BaseModel](

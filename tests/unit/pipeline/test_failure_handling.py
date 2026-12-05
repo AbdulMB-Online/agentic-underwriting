@@ -432,7 +432,7 @@ class _Network:
     reply is repeated.
     """
 
-    def __init__(self, *replies: dict[str, Any] | None) -> None:
+    def __init__(self, *replies: dict[str, Any] | httpx2.Response | None) -> None:
         self._replies = list(replies)
         self.requests = 0
 
@@ -441,6 +441,8 @@ class _Network:
         reply = self._replies.pop(0) if len(self._replies) > 1 else self._replies[0]
         if reply is None:
             raise httpx2.ReadTimeout("the read timed out", request=request)
+        if isinstance(reply, httpx2.Response):
+            return reply
         return httpx2.Response(200, json=reply)
 
 
@@ -480,3 +482,38 @@ def test_timeout_in_the_risk_scoring_model_call_recovers_when_a_retry_answers(ru
         CaseStatus.COMPLETED,
         None,
     )
+
+
+def test_rejected_request_is_escalated_without_what_the_service_said_about_it(
+    run, state, traces, spans, caplog
+):
+    # The service's own message can quote the request. Here it does.
+    caplog.set_level(logging.INFO, logger="agentic_underwriting.pipeline")
+    quoted = "the applicant lives at 100 Example Street"
+    rejection = httpx2.Response(
+        400,
+        json={
+            "type": "error",
+            "error": {"type": "invalid_request_error", "message": quoted},
+        },
+    )
+
+    record = run(model=_real_adapter(_Network(rejection)))
+
+    recorded = json.dumps(
+        [
+            record.escalation.reason,
+            [trace.error for trace in traces.traces(CASE_ID)],
+            [event.detail for event in state.audit_trail(CASE_ID)],
+            [dict(span.attributes) for span in spans()],
+            [span.status.description for span in spans()],
+            [logged.getMessage() for logged in caplog.records],
+        ]
+    )
+    assert (record.escalation.reason, record.escalation.attempts, quoted in recorded) == (
+        "ModelRequestRejectedError: the model service rejected the request "
+        "(status 400, BadRequestError)",
+        1,
+        False,
+    )
+

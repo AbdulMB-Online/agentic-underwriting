@@ -17,6 +17,7 @@ from agentic_underwriting.model.anthropic_adapter import (
 )
 from agentic_underwriting.model.interface import (
     ModelCutOffError,
+    ModelError,
     ModelInvalidOutputError,
     ModelRefusedError,
     ModelReply,
@@ -306,6 +307,19 @@ def test_anthropic_model_from_environment_uses_the_model_named_there(monkeypatch
     assert model.model == "claude-sonnet-5-5"
 
 
+def test_anthropic_model_from_environment_leaves_every_retry_to_the_pipeline(
+    monkeypatch,
+):
+    # The SDK would otherwise retry each request twice by itself, out of
+    # sight of the retry policy and of the traces.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
+
+    model = anthropic_model_from_environment()
+
+    assert model._client.max_retries == 0
+
+
 @pytest.mark.parametrize("setting", ["ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"])
 def test_anthropic_model_from_environment_missing_setting_raises_naming_it(
     monkeypatch, setting
@@ -459,3 +473,239 @@ def test_anthropic_model_run_tools_error_carries_what_the_run_had_used_so_far():
         TokenUsage(input_tokens=120, output_tokens=30),
         "claude-sonnet-5-5",
     )
+
+
+# ---------- What a failed request cost ----------
+
+USED = TokenUsage(input_tokens=120, output_tokens=30)
+
+
+@pytest.mark.parametrize(
+    ("reply", "error"),
+    [
+        (_message(stop_reason="refusal", stop_details=None), ModelRefusedError),
+        (_message(stop_reason="max_tokens"), ModelCutOffError),
+        (_message(content=_text("not json at all")), ModelInvalidOutputError),
+        (_message(content=[THINKING]), ModelInvalidOutputError),
+        (_message(stop_reason="tool_use"), ModelInvalidOutputError),
+    ],
+    ids=["refused", "cut_off", "wrong_shape", "no_text", "unexpected_stop"],
+)
+def test_anthropic_model_reply_that_cannot_be_used_still_says_what_it_cost(
+    reply, error
+):
+    # The reply arrived and was paid for, whatever was wrong with it.
+    service = _Service(reply)
+
+    with pytest.raises(error) as caught:
+        _ask(_model(service))
+
+    assert (caught.value.usage, caught.value.model) == (USED, "claude-sonnet-5-5")
+
+
+def test_anthropic_model_request_that_got_no_reply_reports_no_cost():
+    service = _Service(_failure(529))
+
+    with pytest.raises(ModelUnavailableError) as caught:
+        _ask(_model(service))
+
+    assert caught.value.usage is None
+
+
+def test_anthropic_model_run_tools_counts_the_reply_that_failed_with_those_before_it():
+    refused = _message(stop_reason="refusal", stop_details=None)
+    service = _Service(_asks_for("address_lookup"), refused)
+
+    with pytest.raises(ModelRefusedError) as caught:
+        _run_tools(_model(service))
+
+    # Two replies were paid for: the one that asked for a tool, and the refusal.
+    assert (caught.value.requests, caught.value.usage) == (
+        2,
+        TokenUsage(input_tokens=240, output_tokens=60),
+    )
+
+
+def test_anthropic_model_run_tools_counts_a_reply_it_rejects_itself_only_once():
+    # A reply that stops for a reason the run does not expect has already
+    # been added to the totals when it is rejected.
+    service = _Service(_message(stop_reason="stop_sequence"))
+
+    with pytest.raises(ModelInvalidOutputError) as caught:
+        _run_tools(_model(service))
+
+    assert (caught.value.requests, caught.value.usage) == (1, USED)
+
+
+# ---------- What the service wrote stays out of an error's message ----------
+#
+# An error's message is recorded: in the trace, in the case record when a
+# case is escalated, and in Phoenix. So it may hold only what this code
+# words itself. Anything the service wrote could quote the request, and for
+# intake the request is the applicant's own document.
+
+PLANTED = "the applicant lives at 100 Example Street"
+
+
+def _says(status: int) -> httpx2.Response:
+    """A failure in which the service's own message quotes the request."""
+    body = {
+        "type": "error",
+        "error": {"type": "invalid_request_error", "message": PLANTED},
+    }
+    return httpx2.Response(status, json=body)
+
+
+def test_anthropic_model_rejected_request_names_its_kind_not_the_services_words():
+    service = _Service(_says(400))
+
+    with pytest.raises(ModelRequestRejectedError) as caught:
+        _ask(_model(service))
+
+    # What the service said is still on the error for a developer to read.
+    # It is kept apart from the message, which is what gets recorded.
+    assert (str(caught.value), PLANTED in (caught.value.service_message or "")) == (
+        "the model service rejected the request (status 400, BadRequestError)",
+        True,
+    )
+
+
+def _rejects(words: str, request_id: str | None = None) -> httpx2.Response:
+    """A rejection in which the service says these words, as it would word them."""
+    body = {"type": "error", "error": {"type": "invalid_request_error", "message": words}}
+    headers = {} if request_id is None else {"request-id": request_id}
+    return httpx2.Response(400, json=body, headers=headers)
+
+
+def test_anthropic_model_rejected_request_says_which_field_and_which_request():
+    # The service opens its message with the field it objects to. That name
+    # is part of the request's own structure, so it is safe to keep, and so
+    # is the ID the service gave the request.
+    words = "max_tokens: 1000000000 > 128000, which is the maximum allowed"
+    service = _Service(_rejects(words, request_id="req_011CTestRequest"))
+
+    with pytest.raises(ModelRequestRejectedError) as caught:
+        _ask(_model(service))
+
+    assert str(caught.value) == (
+        "the model service rejected the request (status 400, BadRequestError; "
+        "field: max_tokens; request: req_011CTestRequest)"
+    )
+
+
+def test_anthropic_model_rejected_request_keeps_the_field_and_drops_what_follows_it():
+    service = _Service(_rejects(f"messages.0.content: {PLANTED}"))
+
+    with pytest.raises(ModelRequestRejectedError) as caught:
+        _ask(_model(service))
+
+    assert str(caught.value) == (
+        "the model service rejected the request (status 400, BadRequestError; "
+        "field: messages.0.content)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("opens_with", "field"),
+    [
+        ("messages.0.content.1.text", "messages.0.content.1.text"),
+        ("output_config.format.schema", "output_config.format.schema"),
+        ("messages.alice", "messages"),
+        ("messages.0.content.sample", "messages.0.content"),
+        ("messages.5551234567", "messages"),
+        ("output_config.format.schema.properties.full_name",
+         "output_config.format.schema.properties"),
+    ],
+    ids=[
+        "every_part_known",
+        "known_names_only",
+        "a_word_that_is_not_a_request_part",
+        "a_word_after_known_parts",
+        "a_number_too_long_to_be_a_position",
+        "a_name_of_our_own_that_is_not_listed",
+    ],
+)
+def test_anthropic_model_rejected_request_keeps_a_path_only_as_far_as_it_knows_it(
+    opens_with, field
+):
+    # The path is text the service wrote. Each part is kept only if it is a
+    # known name of a request part or a small position in a list.
+    service = _Service(_rejects(f"{opens_with}: that is not allowed"))
+
+    with pytest.raises(ModelRequestRejectedError) as caught:
+        _ask(_model(service))
+
+    assert str(caught.value) == (
+        "the model service rejected the request (status 400, BadRequestError; "
+        f"field: {field})"
+    )
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        _rejects(f"{PLANTED}: that is not allowed"),
+        _rejects("alex.sample: that is not allowed"),
+        _rejects("messages.0.content.100 Example Street: that is not allowed"),
+        _rejects("no field is named here", request_id="100 Example Street"),
+    ],
+    ids=[
+        "words_before_the_colon",
+        "path_that_is_not_into_a_request",
+        "path_with_text_in_it",
+        "request_id_that_is_not_one",
+    ],
+)
+def test_anthropic_model_rejected_request_keeps_nothing_it_cannot_recognise(reply):
+    # Only a path into a request, and only an ID shaped like one, are kept.
+    service = _Service(reply)
+
+    with pytest.raises(ModelRequestRejectedError) as caught:
+        _ask(_model(service))
+
+    assert str(caught.value) == (
+        "the model service rejected the request (status 400, BadRequestError)"
+    )
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        _says(400),
+        _says(401),
+        _says(529),
+        _message(content=_text(PLANTED)),
+        _message(content=_text(json.dumps({"reply": PLANTED}))),
+        _message(
+            stop_reason="refusal",
+            stop_details={"type": "refusal", "category": PLANTED},
+        ),
+        _message(stop_reason=PLANTED),
+    ],
+    ids=[
+        "request_rejected",
+        "key_rejected",
+        "service_overloaded",
+        "reply_that_is_not_json",
+        "reply_of_the_wrong_shape",
+        "refusal_with_an_odd_category",
+        "stop_reason_never_seen_before",
+    ],
+)
+def test_anthropic_model_error_message_never_repeats_what_the_service_wrote(reply):
+    service = _Service(reply)
+
+    with pytest.raises(ModelError) as caught:
+        _ask(_model(service))
+
+    assert "100 Example Street" not in str(caught.value)
+
+
+def test_anthropic_model_run_tools_error_never_repeats_what_the_service_wrote():
+    service = _Service(_message(stop_reason=PLANTED))
+
+    with pytest.raises(ModelError) as caught:
+        _run_tools(_model(service))
+
+    assert "100 Example Street" not in str(caught.value)
+
