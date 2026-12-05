@@ -13,11 +13,13 @@ from agentic_underwriting.contracts.application import RawApplication
 from agentic_underwriting.contracts.case import AuditEvent, CaseRecord, Stage
 from agentic_underwriting.state.manager import (
     CREATED,
+    ESCALATED,
     CaseExistsError,
     CaseNotFoundError,
     Clock,
     audit_event,
     new_case,
+    with_escalation,
     with_stage_committed,
 )
 
@@ -58,6 +60,31 @@ class InMemoryStateManager:
         # Built before anything is stored: the result and its event are both
         # saved, or neither is.
         event = audit_event(record, stage.value, self._clock())
+        self._cases[case_id] = record
+        self._events[case_id].append(event)
+        return record
+
+    def escalate_case(
+        self,
+        case_id: str,
+        *,
+        expected_version: int,
+        stage: Stage,
+        reason: str,
+        attempts: int,
+    ) -> CaseRecord:
+        now = self._clock()
+        record = with_escalation(
+            self.get_case(case_id),
+            expected_version=expected_version,
+            stage=stage,
+            reason=reason,
+            attempts=attempts,
+            escalated_at=now,
+        )
+        # Built before anything is stored: the escalation and its event are
+        # both saved, or neither is.
+        event = audit_event(record, ESCALATED, now)
         self._cases[case_id] = record
         self._events[case_id].append(event)
         return record

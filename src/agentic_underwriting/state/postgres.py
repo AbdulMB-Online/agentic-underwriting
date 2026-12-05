@@ -19,12 +19,14 @@ from agentic_underwriting.contracts.application import RawApplication
 from agentic_underwriting.contracts.case import AuditEvent, CaseRecord, Stage
 from agentic_underwriting.state.manager import (
     CREATED,
+    ESCALATED,
     STAGE_RESULTS,
     CaseExistsError,
     CaseNotFoundError,
     Clock,
     audit_event,
     new_case,
+    with_escalation,
     with_stage_committed,
 )
 
@@ -32,7 +34,14 @@ DATABASE_URL_SETTING = "DATABASE_URL"
 
 _SCHEMA = Path(__file__).with_name("schema.sql")
 _RESULT_COLUMNS = ("application", "enrichment", "assessment", "recommendation")
-_CASE_COLUMNS = ("case_id", "version", "status", "raw_application", *_RESULT_COLUMNS)
+_CASE_COLUMNS = (
+    "case_id",
+    "version",
+    "status",
+    "raw_application",
+    *_RESULT_COLUMNS,
+    "escalation",
+)
 
 
 def create_tables(database_url: str) -> None:
@@ -92,9 +101,11 @@ class PostgresStateManager:
                 current, expected_version=expected_version, stage=stage, result=result
             )
             connection.execute(
+                # Completing the stage a case was waiting on ends its
+                # escalation, in the same write.
                 sql.SQL(
                     "UPDATE cases SET version = %s, status = %s, {} = %s::jsonb,"
-                    " updated_at = %s WHERE case_id = %s"
+                    " escalation = NULL, updated_at = %s WHERE case_id = %s"
                 ).format(sql.Identifier(column)),
                 (
                     record.version,
@@ -105,6 +116,36 @@ class PostgresStateManager:
                 ),
             )
             _insert_event(connection, audit_event(record, stage.value, now))
+        return record
+
+    def escalate_case(
+        self,
+        case_id: str,
+        *,
+        expected_version: int,
+        stage: Stage,
+        reason: str,
+        attempts: int,
+    ) -> CaseRecord:
+        now = self._clock()
+        with self._connect() as connection:
+            # The row is locked until this transaction ends, as for a stage.
+            current = _read_case(connection, case_id, lock=True)
+            record = with_escalation(
+                current,
+                expected_version=expected_version,
+                stage=stage,
+                reason=reason,
+                attempts=attempts,
+                escalated_at=now,
+            )
+            assert record.escalation is not None
+            connection.execute(
+                "UPDATE cases SET version = %s, escalation = %s::jsonb,"
+                " updated_at = %s WHERE case_id = %s",
+                (record.version, record.escalation.model_dump_json(), now, case_id),
+            )
+            _insert_event(connection, audit_event(record, ESCALATED, now))
         return record
 
     def audit_trail(self, case_id: str) -> tuple[AuditEvent, ...]:

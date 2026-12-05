@@ -1,7 +1,9 @@
 """State manager: the only component that writes a case record.
 
 Agents never touch storage. The orchestrator hands each result to a state
-manager, which checks it and commits it together with an audit event.
+manager, which checks it and commits it together with an audit event. When a
+stage cannot be completed, the orchestrator has the state manager mark the
+case as escalated, in the same way and with its own audit event.
 
 The checks live here, in plain functions, so every implementation applies
 the same rules whatever it stores the record in.
@@ -22,6 +24,7 @@ from agentic_underwriting.contracts.case import (
     CaseRecord,
     CaseStatus,
     Detail,
+    Escalation,
     Stage,
 )
 from agentic_underwriting.contracts.enrichment import EnrichmentResult
@@ -32,6 +35,8 @@ Clock = Callable[[], datetime]
 
 # The audit event written when a case is created.
 CREATED = "created"
+# The audit event written when a case is escalated to a person.
+ESCALATED = "escalated"
 
 
 class StateError(Exception):
@@ -89,6 +94,23 @@ class StateManager(Protocol):
         """
         ...
 
+    def escalate_case(
+        self,
+        case_id: str,
+        *,
+        expected_version: int,
+        stage: Stage,
+        reason: str,
+        attempts: int,
+    ) -> CaseRecord:
+        """Mark a case as handed to a person because `stage` could not be completed.
+
+        `stage` must be the stage the case is waiting on. The escalation and
+        its audit event are saved together, or neither is. Raises a
+        `StateError` when the write is refused, and then nothing has changed.
+        """
+        ...
+
     def audit_trail(self, case_id: str) -> tuple[AuditEvent, ...]: ...
 
 
@@ -133,6 +155,45 @@ def with_stage_committed(
             "version": record.version + 1,
             "status": status_after,
             field: result,
+            # The stage the case was waiting on is done, so it is no longer
+            # waiting on a person. The audit trail keeps that it was.
+            "escalation": None,
+        }
+    )
+
+
+def with_escalation(
+    record: CaseRecord,
+    *,
+    expected_version: int,
+    stage: Stage,
+    reason: str,
+    attempts: int,
+    escalated_at: datetime,
+) -> CaseRecord:
+    """The record as it stands once escalated. Raises if the write is refused."""
+    if record.version != expected_version:
+        raise StaleVersionError(
+            f"case {record.case_id} is at version {record.version}, "
+            f"not {expected_version}"
+        )
+    stages = list(Stage)
+    stages_done = list(CaseStatus).index(record.status)
+    if stages_done >= len(stages) or stage is not stages[stages_done]:
+        raise StageOrderError(
+            f"{stage.value} is not the stage a case that is "
+            f"{record.status.value} is waiting on"
+        )
+    return CaseRecord.model_validate(
+        {
+            **{name: getattr(record, name) for name in CaseRecord.model_fields},
+            "version": record.version + 1,
+            "escalation": Escalation(
+                stage=stage,
+                reason=reason,
+                attempts=attempts,
+                escalated_at=escalated_at,
+            ),
         }
     )
 
@@ -150,6 +211,12 @@ def audit_event(record: CaseRecord, stage: str, occurred_at: datetime) -> AuditE
 
 def _summary(record: CaseRecord, stage: str) -> Detail:
     """What a write recorded, in a few plain values and no applicant details."""
+    if stage == ESCALATED and record.escalation is not None:
+        return {
+            "stage": record.escalation.stage.value,
+            "attempts": record.escalation.attempts,
+            "reason": record.escalation.reason,
+        }
     if stage == Stage.INTAKE and record.application is not None:
         return {"issues": len(record.application.issues)}
     if stage == Stage.ENRICHMENT and record.enrichment is not None:
