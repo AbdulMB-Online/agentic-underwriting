@@ -3,10 +3,12 @@
     python -m agentic_underwriting.cli run playground/samples/application.txt
     python -m agentic_underwriting.cli resume CASE_ID
     python -m agentic_underwriting.cli trace CASE_ID
+    python -m agentic_underwriting.cli report CASE_ID [CASE_ID ...]
 
-`run` and `resume` call the real model, which costs money. `trace` only
-reads what is stored. All three need the settings in `.env.example`. When
-the Phoenix address is set, `run` and `resume` also send their spans there.
+`run` and `resume` call the real model, which costs money. `trace` and
+`report` only read what is stored. All four need the settings in
+`.env.example`. When the Phoenix address is set, `run` and `resume` also
+send their spans there.
 """
 
 import argparse
@@ -34,19 +36,26 @@ from agentic_underwriting.model.anthropic_adapter import (
 from agentic_underwriting.model.interface import ModelError
 from agentic_underwriting.pipeline import Pipeline
 from agentic_underwriting.policy.rules import HO3_V2_PATH, load_rules
+from agentic_underwriting.state.manager import StateManager
 from agentic_underwriting.state.postgres import (
     DATABASE_URL_SETTING,
     postgres_state_manager_from_environment,
 )
 from agentic_underwriting.tracing.phoenix import send_spans_to_phoenix_from_environment
 from agentic_underwriting.tracing.postgres import PostgresTraceStore
-from agentic_underwriting.tracing.report import format_trace
+from agentic_underwriting.tracing.cost import PRICES, PRICES_CHECKED_ON, case_usage
+from agentic_underwriting.tracing.report import format_cost_report, format_trace
+from agentic_underwriting.tracing.tracer import TraceStore
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
     options = _parser().parse_args(arguments)
     state_manager = postgres_state_manager_from_environment()
     trace_store = PostgresTraceStore(os.environ[DATABASE_URL_SETTING])
+
+    if options.command == "report":
+        print(_cost_report(options.case_ids, state_manager, trace_store))
+        return 0
 
     stopped_by: ModelError | None = None
     # The time makes a default ID easy to find. The random ending keeps two
@@ -107,6 +116,11 @@ def _parser() -> argparse.ArgumentParser:
     trace = commands.add_parser("trace", help="print the stored trace of a case")
     trace.add_argument("case_id")
 
+    report = commands.add_parser(
+        "report", help="print the cost and latency of one or more cases"
+    )
+    report.add_argument("case_ids", nargs="+", metavar="CASE_ID")
+
     for command in (run, resume, trace):
         command.add_argument(
             "--full",
@@ -114,6 +128,34 @@ def _parser() -> argparse.ArgumentParser:
             help="show every input and output exactly as recorded",
         )
     return parser
+
+
+def _cost_report(
+    case_ids: Sequence[str], state_manager: StateManager, trace_store: TraceStore
+) -> str:
+    """The prices used, then the cost and latency of the cases from their traces."""
+    records = [state_manager.get_case(case_id) for case_id in case_ids]
+    prices = [
+        f"  {model}: ${price.input:.2f} in, ${price.output:.2f} out"
+        for model, price in PRICES.items()
+    ]
+    report = format_cost_report(
+        [case_usage(trace_store.traces(record.case_id)) for record in records],
+        decisions={
+            record.case_id: record.recommendation.decision.value
+            for record in records
+            if record.recommendation is not None
+        },
+    )
+    return "\n".join(
+        [
+            "Prices in US dollars for a million tokens, "
+            f"checked {PRICES_CHECKED_ON:%Y-%m-%d}",
+            *prices,
+            "",
+            report,
+        ]
+    )
 
 
 def _lookups() -> Lookups:

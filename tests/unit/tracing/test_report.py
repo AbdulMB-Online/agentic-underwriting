@@ -3,7 +3,8 @@ from typing import Any
 
 from agentic_underwriting.contracts.case import Stage
 from agentic_underwriting.contracts.trace import StepTrace
-from agentic_underwriting.tracing.report import format_trace
+from agentic_underwriting.tracing.cost import CaseUsage, Price, case_usage
+from agentic_underwriting.tracing.report import format_cost_report, format_trace
 
 
 def _trace(**changes: Any) -> StepTrace:
@@ -117,3 +118,58 @@ def test_format_trace_lists_the_tool_calls_of_a_step_and_how_each_ended():
         "address found 12 ms mock_address_lookup",
         "hazard unavailable 3,000 ms mock_hazard_data",
     ]
+
+
+# ---------- The cost and latency report ----------
+
+PRICES = {"some-model": Price(input=2.0, output=10.0)}
+
+
+def _usage(case_id: str, **changes: Any) -> CaseUsage:
+    return case_usage((_trace(case_id=case_id, **changes),), prices=PRICES)
+
+
+def test_format_cost_report_case_line_shows_decision_tokens_cost_and_time():
+    report = format_cost_report([_usage("case-001")], decisions={"case-001": "approve"})
+
+    # 1,100 read at $2 a million and 20 written at $10 a million.
+    assert "case-001 approve 1 1,100 20 $0.0024 1,250 ms 1,250 ms" in _lines(report)
+
+
+def test_format_cost_report_averages_the_cases_and_projects_the_cost():
+    cheap = _usage("case-001", input_tokens=1000, output_tokens=0)
+    dear = _usage("case-002", input_tokens=3000, output_tokens=0)
+
+    report = format_cost_report([cheap, dear], decisions={})
+
+    lines = _lines(report)
+    assert (
+        "average 1.0 2,000 0 $0.0040 1,250 ms 1,250 ms" in lines,
+        "Cost at the average: 100 cases $0.40, 1,000 cases $4.00, "
+        "10,000 cases $40.00" in lines,
+    ) == (True, True)
+
+
+def test_format_cost_report_shows_each_agents_share_of_cost_and_time():
+    intake = _trace(input_tokens=3000, output_tokens=0, duration_ms=3000.0)
+    enrichment = _trace(
+        agent=Stage.ENRICHMENT, input_tokens=1000, output_tokens=0, duration_ms=1000.0
+    )
+
+    report = format_cost_report(
+        [case_usage((intake, enrichment), prices=PRICES)], decisions={}
+    )
+
+    lines = _lines(report)
+    assert (
+        "intake 1.0 0.0 3,000 0 $0.0060 75% 3,000 ms 75%" in lines,
+        "enrichment 1.0 0.0 1,000 0 $0.0020 25% 1,000 ms 25%" in lines,
+    ) == (True, True)
+
+
+def test_format_cost_report_case_with_no_price_is_shown_as_unpriced():
+    unlisted = _usage("case-001", model="unlisted-model")
+
+    report = format_cost_report([unlisted], decisions={})
+
+    assert "case-001 - 1 1,100 20 unpriced 1,250 ms 1,250 ms" in _lines(report)
