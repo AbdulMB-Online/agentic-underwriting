@@ -17,3 +17,6 @@ __pycache__/
 
 # Local edge-case documents for trying the playground by hand
 playground/edge_cases/
+
+# Local scratch file
+temp.tex

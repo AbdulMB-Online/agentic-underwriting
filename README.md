@@ -228,6 +228,8 @@ ESCALATED TO HUMAN REVIEW
 
 With `risk_scoring:2` in place of `risk_scoring:always`, the first two attempts fail, the third succeeds, and the case ends in a decision.
 
+If `OPENAI_API_KEY` is set, a step that loses all its attempts to Claude's service being unreachable gets one more attempt on a fallback model, OpenAI's `gpt-6.1-terra`, before its case is escalated.
+
 A data source that is down is handled inside the enrichment step: that lookup becomes a gap, the others still run, and the gap sends the case to a person. A command that cannot be carried out at all, for an unknown case or a database that cannot be reached, ends with one line and status 1, not a traceback.
 
 The rule, both runs in full, the audit trail of an escalated case and where the code is are in [docs/failure-handling.md](docs/failure-handling.md).
@@ -357,6 +359,7 @@ Every model call goes through one narrow interface with two methods.
 - The adapter checks why the model stopped before it reads the answer, and reports each failure as a named error: refused, cut off, invalid output, unavailable (worth trying again) or request rejected (a setup fault).
 - A reply that arrived but could not be used was still paid for, so its error carries what it cost. The adapter does not retry a request by itself: every retry belongs to the pipeline, where it is counted and traced.
 - `model/faults.py` is a model whose calls time out on purpose, used to demonstrate failure handling.
+- `model/openai_adapter.py` is a second adapter, the only module that imports the `openai` SDK. It puts an OpenAI model behind the same interface, as the fallback for when the first model cannot be reached.
 - `model/fake.py` is a stand-in that returns the answers it was handed, or plays a scripted run of tool calls. The unit tests use it, so they need no key and no network.
 
 ## Requirements
@@ -407,6 +410,8 @@ Everything in this README that starts with `uv run` still works directly on this
 |---|---|
 | `ANTHROPIC_API_KEY` | Key for the Anthropic API |
 | `ANTHROPIC_MODEL` | The model every agent calls, `claude-sonnet-5-5` |
+| `OPENAI_API_KEY` | Key for the OpenAI API, for the fallback model. Leave it empty to have no fallback. |
+| `OPENAI_MODEL` | The fallback model, `gpt-6.1-terra` |
 | `MOCK_SERVICES_URL` | Address of the mock server, `http://localhost:8600`. Leave it empty to answer the enrichment lookups in-process. |
 | `DATABASE_URL` | Address of the database that holds the case records and traces |
 | `PHOENIX_COLLECTOR_ENDPOINT` | Address of Phoenix, `http://localhost:6006`. Leave it empty to send nothing to Phoenix. |
@@ -432,7 +437,7 @@ Without `TEST_DATABASE_URL` the database tests are skipped with a reason.
 
 GitHub Actions runs all three commands on every pull request to `main`, with its own PostgreSQL service for the integration tests. A second job builds the image from the `Dockerfile` and starts the mock server and the playground from it, so an image that does not build or does not start fails the pull request.
 
-The live checks call the real model through the adapter. For the intake agent they send one typed submission, one uploaded document, and the same document with an instruction planted in it. For the enrichment agent they plan the lookups for two cases against the mocked sources. For the risk scoring agent they explain two computed scores. For the recommendation agent they review three assessed cases. They are never part of continuous integration, and each run makes a handful of small paid requests:
+The live checks call the real model through the adapter. For the intake agent they send one typed submission, one uploaded document, and the same document with an instruction planted in it. For the enrichment agent they plan the lookups for two cases against the mocked sources. For the risk scoring agent they explain two computed scores. For the recommendation agent they review three assessed cases. A last check runs a whole case with the first model timing out, so the fallback model answers all four stages and runs the lookups. They are never part of continuous integration, and each run makes a handful of small paid requests:
 
 ```bash
 uv run --env-file .env pytest -m "live and paid" -rP
@@ -489,6 +494,6 @@ The page holds no rules of its own and is a developer aid. Streamlit is installe
 | `Dockerfile` | Builds the one image the mock server, the playground and the command line run from |
 | `.dockerignore` | Lists the only files that may enter the image |
 | `compose.yaml` | Starts PostgreSQL, Phoenix, the mock server and the playground, and runs the command line |
-| `tests/live/` | Checks that call the real model; run by hand only |
+| `tests/live/` | Checks that call the real models; run by hand only |
 | `.env.example` | The settings a real model call needs, without values |
 | `.github/workflows/ci.yml` | Continuous integration workflow |

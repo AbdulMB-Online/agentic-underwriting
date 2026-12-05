@@ -78,6 +78,7 @@ def in_memory(monkeypatch, state, waits):
         cli, "_real_model", lambda: FakeModel(EXPLANATIONS, RECOMMENDATION)
     )
     monkeypatch.setattr(cli, "_wait", waits.append)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("PHOENIX_COLLECTOR_ENDPOINT", raising=False)
     monkeypatch.delenv("MOCK_SERVICES_URL", raising=False)
 
@@ -209,6 +210,30 @@ def test_cli_new_case_whose_first_step_fails_is_created_then_escalated(
             "  failed stage:  intake",
         ],
     )
+
+
+def test_cli_with_a_fallback_model_finishes_a_case_the_first_model_cannot(
+    capsys, monkeypatch
+):
+    # The first model never gets to answer for risk scoring, so the one reply
+    # it holds is for the recommendation that follows.
+    monkeypatch.setattr(cli, "_real_model", lambda: FakeModel(RECOMMENDATION))
+    second = FakeModel(EXPLANATIONS, model="second-model")
+    monkeypatch.setattr(cli, "_fallback_model", lambda: second)
+
+    cli.main(["resume", CASE_ID, "--simulate-failure", "risk_scoring:always"])
+
+    printed = _printed(capsys)
+    assert (
+        "case case-001: risk_scoring succeeded on attempt 4, with the fallback model."
+        in printed,
+        "Decision: APPROVE (green)" in printed,
+        "ESCALATED TO HUMAN REVIEW" in printed,
+    ) == (True, True, False)
+
+
+def test_cli_has_no_fallback_model_without_its_key():
+    assert cli._fallback_model() is None
 
 
 # ---------- Coming back to a case ----------

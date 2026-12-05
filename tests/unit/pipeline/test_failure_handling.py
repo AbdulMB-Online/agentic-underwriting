@@ -119,12 +119,14 @@ def run(state, traces, waits):
         model: Model | None = None,
         model_for: dict[Stage, Model] | None = None,
         retry: RetryPolicy = RetryPolicy(),
+        fallback: Model | None = None,
     ) -> CaseRecord:
         pipeline = Pipeline(
             state_manager=state,
             trace_store=traces,
             model=model or FakeModel(*replies),
             model_for=model_for,
+            fallback_model=fallback,
             lookups=mock_lookups(load_mock_data(MOCK_DATA_PATH)),
             rules=load_rules(HO3_V2_PATH),
             retry=retry,
@@ -354,6 +356,94 @@ def test_a_simulated_timeout_in_risk_scoring_that_never_passes_is_escalated(run)
             escalated_at=NOW,
         ),
     )
+
+
+# ---------- A second model, for when the first cannot be reached ----------
+
+
+def _models_used(traces: InMemoryTraceStore) -> list[tuple[str, int, str | None]]:
+    return [
+        (trace.agent.value, trace.attempt, trace.model)
+        for trace in traces.traces(CASE_ID)
+    ]
+
+
+def test_fallback_model_is_tried_once_when_the_first_stays_unreachable(run, traces):
+    second = FakeModel(EXPLANATIONS, model="second-model")
+
+    record = run(_timeout(), _timeout(), _timeout(), RECOMMENDATION, fallback=second)
+
+    # Three attempts on the first model, a fourth on the second, and the
+    # next stage goes back to the first.
+    assert (record.status, _models_used(traces)) == (
+        CaseStatus.COMPLETED,
+        [
+            ("risk_scoring", 1, None),
+            ("risk_scoring", 2, None),
+            ("risk_scoring", 3, None),
+            ("risk_scoring", 4, "second-model"),
+            ("recommendation", 1, "fake-model"),
+        ],
+    )
+
+
+def test_case_is_escalated_when_the_fallback_model_fails_too(run):
+    second = FakeModel(ModelUnavailableError("the second service is down too"))
+
+    record = run(_timeout(), _timeout(), _timeout(), fallback=second)
+
+    assert (record.status, record.escalation.attempts, record.escalation.reason) == (
+        CaseStatus.ENRICHMENT_DONE,
+        4,
+        "ModelUnavailableError: the second service is down too",
+    )
+
+
+def test_fallback_model_is_not_used_for_a_failure_that_is_not_an_outage(run):
+    # A refusal or a rejected request is a problem with the case or the
+    # setup. A second model would hide it.
+    second = FakeModel(EXPLANATIONS)
+
+    record = run(ModelRefusedError("the model declined to answer"), fallback=second)
+
+    assert (record.escalation.attempts, second.requests) == (1, [])
+
+
+def test_fallback_model_is_not_used_when_the_first_model_also_answered_badly(run):
+    # The first model was reachable and gave an answer that could not be
+    # used. An outage on the last attempt does not make that an outage.
+    second = FakeModel(EXPLANATIONS)
+
+    record = run(
+        ModelInvalidOutputError("the model's answer did not fit the shape asked for"),
+        _timeout(),
+        _timeout(),
+        fallback=second,
+    )
+
+    assert (record.status, record.escalation.attempts, second.requests) == (
+        CaseStatus.ENRICHMENT_DONE,
+        3,
+        [],
+    )
+
+
+def test_fallback_model_is_tried_straight_after_the_last_attempt(run, waits):
+    run(_timeout(), _timeout(), _timeout(), RECOMMENDATION, fallback=FakeModel(EXPLANATIONS))
+
+    assert waits == [1.0, 2.0]
+
+
+def test_falling_back_is_logged_as_it_happens(run, caplog):
+    caplog.set_level(logging.INFO, logger="agentic_underwriting.pipeline")
+
+    run(_timeout(), _timeout(), _timeout(), RECOMMENDATION, fallback=FakeModel(EXPLANATIONS))
+
+    assert [record.getMessage() for record in caplog.records][2:] == [
+        "case case-001: risk_scoring attempt 3 of 3 failed: ModelUnavailableError: "
+        f"{TIMED_OUT}. Trying once more with the fallback model.",
+        "case case-001: risk_scoring succeeded on attempt 4, with the fallback model.",
+    ]
 
 
 # ---------- The retry policy ----------

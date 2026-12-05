@@ -57,6 +57,10 @@ from agentic_underwriting.model.anthropic_adapter import (
 )
 from agentic_underwriting.model.faults import TimingOutModel
 from agentic_underwriting.model.interface import Model
+from agentic_underwriting.model.openai_adapter import (
+    API_KEY_SETTING as FALLBACK_KEY_SETTING,
+)
+from agentic_underwriting.model.openai_adapter import openai_model_from_environment
 from agentic_underwriting.pipeline import Pipeline
 from agentic_underwriting.policy.rules import HO3_V2_PATH, load_rules
 from agentic_underwriting.state.manager import StateError, StateManager
@@ -158,6 +162,7 @@ def _handle(options: argparse.Namespace, progress: "_Progress") -> int:
             rules=load_rules(HO3_V2_PATH),
             sleep=_wait,
             model_for=model_for,
+            fallback_model=_fallback_model(),
         )
         if text is not None:
             pipeline.submit(case_id, RawApplication(document_text=text))
@@ -336,6 +341,20 @@ def _open_stores() -> tuple[StateManager, TraceStore]:
 def _real_model() -> Model:
     try:
         return anthropic_model_from_environment()
+    except RuntimeError as error:
+        raise _CannotRun(str(error)) from None
+
+
+def _fallback_model() -> Model | None:
+    """The second model, from another service, when its key is set.
+
+    Without the key there is no fallback, and a step that cannot reach the
+    first model is escalated once its attempts run out.
+    """
+    if not os.environ.get(FALLBACK_KEY_SETTING):
+        return None
+    try:
+        return openai_model_from_environment()
     except RuntimeError as error:
         raise _CannotRun(str(error)) from None
 

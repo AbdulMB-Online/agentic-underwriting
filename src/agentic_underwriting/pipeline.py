@@ -38,7 +38,7 @@ from agentic_underwriting.contracts.case import CaseRecord, CaseStatus, Stage
 from agentic_underwriting.contracts.enrichment import EnrichmentInput
 from agentic_underwriting.contracts.risk import RiskScoringInput
 from agentic_underwriting.enrichment.lookups import Lookups
-from agentic_underwriting.model.interface import Model
+from agentic_underwriting.model.interface import Model, ModelUnavailableError
 from agentic_underwriting.policy.rules import PolicyRules
 from agentic_underwriting.retry import RetryPolicy, worth_retrying
 from agentic_underwriting.state.manager import StateManager
@@ -105,6 +105,7 @@ class Pipeline:
         retry: RetryPolicy = RetryPolicy(),
         sleep: Callable[[float], object] = time.sleep,
         model_for: Mapping[Stage, Model] | None = None,
+        fallback_model: Model | None = None,
     ) -> None:
         self._state_manager = state_manager
         self._trace_store = trace_store
@@ -112,6 +113,10 @@ class Pipeline:
         # A stage named here calls this model, and every other stage calls
         # `model`. It is how one agent alone is made to fail on purpose.
         self._model_for = dict(model_for or {})
+        # A second model, from another service. A step whose attempts were
+        # all lost to the first model's service being unreachable gets one
+        # more attempt on this one before its case is escalated.
+        self._fallback_model = fallback_model
         self._lookups = traced_lookups(lookups)
         self._rules = rules
         self._retry = retry
@@ -178,18 +183,22 @@ class Pipeline:
 
         This is the retry-then-escalate rule. The agent is tried, and each
         try leaves its own trace. A failure that another try can get past is
-        retried after a wait, until the attempts are used up. Then, or at
-        once for a failure a retry cannot fix, the case is escalated and the
-        run ends. Nothing is committed for a failed attempt, so trying again
+        retried after a wait, until the attempts are used up. If every one
+        was lost to the model service being unreachable and there is a fallback
+        model, the step gets one more attempt on that. Then, or at once for
+        a failure a retry cannot fix, the case is escalated and the run
+        ends. Nothing is committed for a failed attempt, so trying again
         cannot leave half a result behind.
         """
         record = self._state_manager.get_case(state["case_id"])
         allowed = self._retry.max_attempts
         attempt = 0
+        on_fallback = False
+        only_outages = True
         while True:
             attempt += 1
-            attempted = (
-                f"case {record.case_id}: {stage.value} attempt {attempt} of {allowed}"
+            attempted = f"case {record.case_id}: {stage.value} attempt {attempt}" + (
+                ", with the fallback model," if on_fallback else f" of {allowed}"
             )
             try:
                 agent_input, step = self._steps[stage](record)
@@ -198,7 +207,9 @@ class Pipeline:
                     case_id=record.case_id,
                     agent=stage,
                     agent_input=agent_input,
-                    model=self._model_for.get(stage, self._model),
+                    model=self._fallback_model
+                    if on_fallback and self._fallback_model is not None
+                    else self._model_for.get(stage, self._model),
                     step=step,
                     attempt=attempt,
                 )
@@ -206,7 +217,8 @@ class Pipeline:
                 # Every failure of a step ends up here, whatever raised it,
                 # so a failing agent can never crash the run.
                 reason = describe_error(error)
-                if worth_retrying(error) and attempt < allowed:
+                only_outages = only_outages and isinstance(error, ModelUnavailableError)
+                if worth_retrying(error) and attempt < allowed and not on_fallback:
                     wait = self._retry.wait_before(attempt + 1)
                     log.warning(
                         "%s failed: %s. Trying again in %s.",
@@ -216,12 +228,29 @@ class Pipeline:
                     )
                     self._sleep(wait)
                     continue
+                if (
+                    only_outages
+                    and self._fallback_model is not None
+                    and not on_fallback
+                ):
+                    # An outage is the one failure another service can get
+                    # past. Anything else would fail there too, or would
+                    # only be hidden by a second model. That holds for an
+                    # earlier attempt as well as the last one: a model that
+                    # answered badly once was reachable.
+                    log.warning(
+                        "%s failed: %s. Trying once more with the fallback model.",
+                        attempted,
+                        reason,
+                    )
+                    on_fallback = True
+                    continue
                 log.error(
                     "%s failed: %s. %sEscalating the case to human review.",
                     attempted,
                     reason,
                     ""
-                    if worth_retrying(error)
+                    if worth_retrying(error) or on_fallback
                     else "This kind of failure is not retried. ",
                 )
                 self._state_manager.escalate_case(
@@ -233,7 +262,14 @@ class Pipeline:
                 )
                 return {"case_id": record.case_id, "escalated": True}
 
-            if attempt > 1:
+            if on_fallback:
+                log.info(
+                    "case %s: %s succeeded on attempt %d, with the fallback model.",
+                    record.case_id,
+                    stage.value,
+                    attempt,
+                )
+            elif attempt > 1:
                 log.info(
                     "case %s: %s succeeded on attempt %d of %d.",
                     record.case_id,
