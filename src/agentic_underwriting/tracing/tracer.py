@@ -9,6 +9,7 @@ The trace and the span both hold the sanitised input and output: the
 applicant's name, street and free text are masked before either is written.
 """
 
+import logging
 import time
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
@@ -27,11 +28,13 @@ from agentic_underwriting.model.interface import (
     ToolRunReply,
 )
 from agentic_underwriting.tracing.redaction import remember_identifying_values
-from agentic_underwriting.tracing.sanitize import sanitized
+from agentic_underwriting.tracing.sanitize import describe_error, sanitized
 from agentic_underwriting.tracing.spans import agent_span, record_output
 
 Clock = Callable[[], datetime]
 Timer = Callable[[], float]
+
+log = logging.getLogger(__name__)
 
 # The tool calls of the step that is running now. It is empty outside a step.
 _tool_calls: ContextVar[list[ToolCall] | None] = ContextVar("tool_calls", default=None)
@@ -138,13 +141,16 @@ def trace_step[Result: BaseModel](
     agent_input: BaseModel,
     model: Model,
     step: Callable[[Model], Result],
+    attempt: int = 1,
     clock: Clock = lambda: datetime.now(UTC),
     timer: Timer = time.perf_counter,
 ) -> Result:
-    """Run one agent step and record its trace.
+    """Run one attempt at an agent step and record its trace.
 
     `step` is the agent's work, given the model to use. Its result is
-    returned and its error is passed on. The trace is recorded either way.
+    returned and its error is passed on. The trace is recorded either way,
+    and a trace that cannot be written never changes what the step returns
+    or raises.
     """
     metered = MeteredModel(model)
     given = agent_input.model_dump(mode="json")
@@ -155,7 +161,7 @@ def trace_step[Result: BaseModel](
     started_at = clock()
     started = timer()
     error: str | None = None
-    with agent_span(case_id, agent.value, traced_input) as span:
+    with agent_span(case_id, agent.value, traced_input, attempt) as span:
         remember_identifying_values(given)
         try:
             result = step(metered)
@@ -165,11 +171,12 @@ def trace_step[Result: BaseModel](
             record_output(span, traced_output)
             return result
         except Exception as raised:
-            error = f"{type(raised).__name__}: {raised}"
+            error = describe_error(raised)
             raise
         finally:
             _tool_calls.reset(collecting)
-            store.record(
+            _record(
+                store,
                 StepTrace(
                     case_id=case_id,
                     agent=agent,
@@ -183,5 +190,24 @@ def trace_step[Result: BaseModel](
                     input_tokens=metered.input_tokens,
                     output_tokens=metered.output_tokens,
                     tool_calls=tuple(tool_calls),
-                )
+                    attempt=attempt,
+                ),
             )
+
+
+def _record(store: TraceStore, trace: StepTrace) -> None:
+    """Write a trace, and let it go if it cannot be written.
+
+    A trace is a record of the work, not the work. Losing one must not lose
+    the case, and must not replace the step's own error with the store's.
+    """
+    try:
+        store.record(trace)
+    except Exception as error:
+        log.warning(
+            "case %s: the trace of %s attempt %d could not be written (%s).",
+            trace.case_id,
+            trace.agent.value,
+            trace.attempt,
+            type(error).__name__,
+        )

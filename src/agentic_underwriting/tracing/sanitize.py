@@ -12,6 +12,18 @@ is not changed.
 from typing import Any
 
 from agentic_underwriting.contracts.application import IssueCode, ValidationIssue
+from agentic_underwriting.model.interface import ModelError
+
+# The one kind of error whose message is kept. A model error is raised by
+# the model adapter and the agents, which word it from fixed text, numbers
+# and names that cannot hold an applicant's details, and their tests check
+# that nothing else gets into it.
+#
+# No other error is trusted, whatever its type. A lookup, for one, is handed
+# in from outside, and whoever writes it words its errors.
+_WORDED_HERE = (ModelError,)
+# The longest description of an error that is kept.
+_MAX_ERROR_CHARACTERS = 500
 
 # Answers that identify the applicant.
 IDENTIFYING = frozenset({"full_name", "street"})
@@ -106,4 +118,17 @@ def identifying_values(value: Any) -> dict[str, set[str]]:
                 for kind, texts in identifying_values(part).items():
                     add(kind, texts)
     return found
+
+
+def describe_error(error: BaseException) -> str:
+    """An error as a trace, a span or a case record may show it.
+
+    A model error is shown with its message. Any other error is named by
+    its kind alone: its message was written elsewhere, and can quote the
+    very values it failed on.
+    """
+    kind = type(error).__name__
+    if isinstance(error, _WORDED_HERE):
+        return f"{kind}: {error}"[:_MAX_ERROR_CHARACTERS]
+    return f"{kind} (message withheld)"
 

@@ -66,6 +66,7 @@ def test_trace_store_returns_a_cases_traces_as_recorded_and_in_order(store):
     )
     failed = _trace(
         agent=Stage.ENRICHMENT,
+        attempt=2,
         output=None,
         error="ModelUnavailableError: down",
         model=None,

@@ -14,6 +14,7 @@ from pydantic import (
     ConfigDict,
     NonNegativeFloat,
     NonNegativeInt,
+    PositiveInt,
 )
 
 from agentic_underwriting.contracts.application import Text
@@ -67,3 +68,6 @@ class StepTrace(BaseModel):
     output_tokens: NonNegativeInt
     # The tool calls the step made, in the order it made them.
     tool_calls: tuple[ToolCall, ...] = ()
+    # Which try at the step this was. A step that fails may be tried again,
+    # and each try leaves its own trace.
+    attempt: PositiveInt = 1

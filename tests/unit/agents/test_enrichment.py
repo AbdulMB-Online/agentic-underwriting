@@ -24,7 +24,7 @@ from agentic_underwriting.contracts.enrichment import (
     PropertyEvidence,
     PropertyType,
 )
-from agentic_underwriting.enrichment.lookups import Lookups
+from agentic_underwriting.enrichment.lookups import LookupUnavailableError, Lookups
 from agentic_underwriting.enrichment.mock import MockData, mock_lookups
 from agentic_underwriting.model.fake import FakeModel, ToolCalls
 from agentic_underwriting.model.interface import ModelUnavailableError
@@ -384,6 +384,35 @@ def test_enrichment_agent_lookup_that_fails_unexpectedly_is_a_gap_not_a_crash(en
         ),
         HAZARD,
         CLAIMS,
+    )
+
+
+class _SaysTooMuch:
+    """A lookup that is down, and names the applicant's street when it says so."""
+
+    source = "mock_property_records"
+
+    def find(self, **inputs: str) -> Any:
+        raise LookupUnavailableError(f"no reply for {inputs['street']}")
+
+
+def test_enrichment_agent_gap_for_a_source_that_is_down_is_worded_by_the_agent(enrich):
+    # Whoever writes a lookup words its error, and may name the applicant in
+    # it. The gap says which source is down in the agent's own words.
+    working = _lookups()
+    one_down = Lookups(
+        address=working.address,
+        property_record=_SaysTooMuch(),
+        hazard=working.hazard,
+        claims=working.claims,
+    )
+
+    result = enrich(_asks_for(EVERY_LOOKUP), one_down)
+
+    assert _gap(result, Lookup.PROPERTY_RECORD) == EvidenceGap(
+        lookup=Lookup.PROPERTY_RECORD,
+        reason=GapReason.UNAVAILABLE,
+        message="mock_property_records is unavailable",
     )
 
 

@@ -191,7 +191,7 @@ In PostgreSQL a case is one row in `cases`, with each agent's result stored as a
 - **The graph carries only the case ID.** Each node reads the case record from the state manager, builds its agent's input from what earlier stages saved, runs the agent, and hands the result to the state manager to commit. The case record stays the single source of truth.
 - **Two entry points.** `submit(case_id, raw_application)` creates a case and runs it. `resume(case_id)` runs the stages a case has not finished.
 - **A run starts at the first unfinished stage,** which it reads from the case's status. A case that stopped part-way resumes without repeating saved work, and resuming a finished case runs nothing.
-- **A failed step stops the run.** The agent's error is passed on to the caller, and every stage that finished before it stays saved. Retrying a failed step and escalating to a person arrive with the failure handling work.
+- **A failed step is retried, then escalated.** A step that fails is tried again when that can help: up to three attempts, waiting 1 second and then 2. If it still fails, or fails in a way a retry cannot fix, the case is escalated to a person: the case record says which stage failed, why, and after how many attempts. No later stage runs and no recommendation is produced. The run does not crash, and `resume` tries the failed stage afresh.
 
 ## Tracing
 
