@@ -5,6 +5,8 @@ on:
     branches: [main]
   push:
     branches: [main]
+  # Lets the workflow be started by hand, from the Actions tab.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -81,3 +83,46 @@ jobs:
       - name: Show container logs
         if: failure()
         run: docker compose logs
+
+  # Runs the agents against the real model services. It costs a few cents a
+  # run and depends on two outside services, so it does not run on a pull
+  # request: only once a change is on main, or when started by hand. The keys
+  # are repository secrets, set under Settings, Secrets and variables, Actions.
+  live-evals:
+    name: live-evals
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      ANTHROPIC_MODEL: claude-sonnet-5-5
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_MODEL: gpt-6.1-terra
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.13.10"
+
+      - name: Install dependencies from lockfile
+        run: uv sync --locked
+
+      # Without a key the live tests skip themselves, and a run that skipped
+      # everything would look like a pass.
+      - name: Check the model secrets are set
+        run: |
+          for name in ANTHROPIC_API_KEY OPENAI_API_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::The repository secret $name is not set."
+              exit 1
+            fi
+          done
+
+      - name: Live-model evaluations
+        run: uv run pytest -m "live and paid" -v
+
