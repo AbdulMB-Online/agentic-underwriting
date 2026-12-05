@@ -99,7 +99,8 @@ The design above is the target. This is what exists in the code today.
 | In-memory state manager for unit tests | Built. One test suite runs against both. |
 | Orchestrator and read-only projections | Built for all four agents, as a LangGraph graph. Each node builds its agent's input from the case record. |
 | LangGraph checkpoints | Not used so far. The graph carries only the case ID, and a run starts at the first stage the case record shows as unfinished, so the case record alone says what runs next. |
-| Traces | Built. One sanitised trace for each agent step, kept in PostgreSQL, with the same steps shown as spans in Phoenix. |
+| Traces | Built. One sanitised trace for each attempt at an agent step, kept in PostgreSQL, with the same steps shown as spans in Phoenix. |
+| Retries, and referring a case to a person when they run out | Built. A failed step is tried up to three times. Then the case is marked as escalated in its record, with an audit event, and no later stage runs. See [failure-handling.md](failure-handling.md). |
 | Redis cache | On hold. The lookups are local mocks, so there is nothing slow to cache. |
 
 ## Memory rules

@@ -4,7 +4,7 @@ A multi-agent pipeline that assesses HO-3 homeowners insurance applications. Fou
 
 ## Status
 
-The repository currently holds the project foundation (packaging, type checking, the test runner and continuous integration), the [state and memory design](docs/state-design.md), the contracts, the policy engine, the model adapter, the document reader, and all four agents: intake, enrichment, risk scoring and recommendation. Each agent can be called by itself. The case record and the state manager that stores it in PostgreSQL are in place. A [pipeline](#pipeline) connects all four agents and takes a case from a submitted application to an advisory decision, and every step it runs is [traced](#tracing).
+The repository currently holds the project foundation (packaging, type checking, the test runner and continuous integration), the [state and memory design](docs/state-design.md), the contracts, the policy engine, the model adapter, the document reader, and all four agents: intake, enrichment, risk scoring and recommendation. Each agent can be called by itself. The case record and the state manager that stores it in PostgreSQL are in place. A [pipeline](#pipeline) connects all four agents and takes a case from a submitted application to an advisory decision, and every step it runs is [traced](#tracing). A step that fails is [retried and then escalated to a person](#failure-handling); it never crashes the run.
 
 ## Policy engine
 
@@ -180,6 +180,7 @@ One case record is the source of truth for a case. Agents never touch storage: e
 | A stage cannot run out of order or twice | The stage must be the next one for the case |
 
 - **Audit trail.** Every write adds one event: what happened, when, and a short summary with no applicant details.
+- **Escalation.** A case whose next stage could not be completed is marked as escalated, under the same three rules as any other write. Completing that stage later clears the mark, and the audit trail keeps that it happened.
 - **Two implementations behind one interface.** `PostgresStateManager` stores cases in PostgreSQL. `InMemoryStateManager` keeps them in memory for unit tests. One test suite runs against both, so they cannot drift apart.
 
 In PostgreSQL a case is one row in `cases`, with each agent's result stored as a JSON document in its own column, and its events are rows in `audit_events`. The tables are defined in `src/agentic_underwriting/state/schema.sql`.
@@ -191,7 +192,45 @@ In PostgreSQL a case is one row in `cases`, with each agent's result stored as a
 - **The graph carries only the case ID.** Each node reads the case record from the state manager, builds its agent's input from what earlier stages saved, runs the agent, and hands the result to the state manager to commit. The case record stays the single source of truth.
 - **Two entry points.** `submit(case_id, raw_application)` creates a case and runs it. `resume(case_id)` runs the stages a case has not finished.
 - **A run starts at the first unfinished stage,** which it reads from the case's status. A case that stopped part-way resumes without repeating saved work, and resuming a finished case runs nothing.
-- **A failed step is retried, then escalated.** A step that fails is tried again when that can help: up to three attempts, waiting 1 second and then 2. If it still fails, or fails in a way a retry cannot fix, the case is escalated to a person: the case record says which stage failed, why, and after how many attempts. No later stage runs and no recommendation is produced. The run does not crash, and `resume` tries the failed stage afresh.
+- **A failed step is retried, then escalated.** It does not crash the run. See [Failure handling](#failure-handling).
+
+## Failure handling
+
+A step that fails is handled by one rule: retry, then escalate. The run never ends in a crash, and a case that could not be finished never gets a recommendation.
+
+1. **Try the step.** Each try leaves its own numbered trace.
+2. **Retry what a retry can fix.** A timeout, a service error, or a reply that was cut off or not usable is tried again: up to three attempts, waiting 1 second and then 2.
+3. **Escalate the rest.** A step that still fails, or fails in a way a retry cannot fix (the model refuses, the request is rejected, or the fault is in this code), has its case escalated to a person.
+
+An escalated case is marked in PostgreSQL with the stage that failed, the reason and the number of attempts, together with an audit event. It keeps every result it already had and holds none for the failed stage. No later agent runs, so there is no recommendation. `escalated` lists the cases waiting on a person, and `resume` tries the failed stage afresh.
+
+To see it, make one agent's model calls time out on purpose:
+
+```bash
+uv run --env-file .env python -m agentic_underwriting.cli run playground/samples/application.txt \
+    --case-id demo-escalate --simulate-failure risk_scoring:always
+```
+
+```text
+02:26:08  case demo-escalate: risk_scoring attempt 1 of 3 failed: ModelUnavailableError: the model service could not be reached (simulated timeout). Trying again in 1 second.
+02:26:09  case demo-escalate: risk_scoring attempt 2 of 3 failed: ModelUnavailableError: the model service could not be reached (simulated timeout). Trying again in 2 seconds.
+02:26:12  case demo-escalate: risk_scoring attempt 3 of 3 failed: ModelUnavailableError: the model service could not be reached (simulated timeout). Escalating the case to human review.
+
+Case demo-escalate   status: enrichment_done
+ESCALATED TO HUMAN REVIEW
+  failed stage:  risk_scoring
+  attempts:      3
+  reason:        ModelUnavailableError: the model service could not be reached (simulated timeout)
+  since:         2026-12-05 02:26 UTC
+  No recommendation was produced for this case.
+  To try the failed stage again: python -m agentic_underwriting.cli resume demo-escalate
+```
+
+With `risk_scoring:2` in place of `risk_scoring:always`, the first two attempts fail, the third succeeds, and the case ends in a decision.
+
+A data source that is down is handled inside the enrichment step: that lookup becomes a gap, the others still run, and the gap sends the case to a person. A command that cannot be carried out at all, for an unknown case or a database that cannot be reached, ends with one line and status 1, not a traceback.
+
+The rule, both runs in full, the audit trail of an escalated case and where the code is are in [docs/failure-handling.md](docs/failure-handling.md).
 
 ## Tracing
 
@@ -202,7 +241,8 @@ Every agent step the pipeline runs leaves a trace, whether the step succeeded or
 | `case_id`, `agent` | Which case, and which agent ran |
 | `started_at`, `duration_ms` | When the step started and how long it took |
 | `input`, `output` | What the agent was given and what it returned, sanitised |
-| `error` | Empty when the step succeeded. On failure, the kind of error and its message, and there is no output. |
+| `error` | Empty when the step succeeded. On failure there is no output, and this holds the kind of error, with its message when this code worded it. |
+| `attempt` | Which try at the step this was. A step that is retried leaves one trace for each attempt. |
 | `model`, `model_calls` | The model that answered, and how many calls the step made |
 | `input_tokens`, `output_tokens` | The totals over every model call in the step |
 
@@ -262,6 +302,9 @@ Total: 4 steps, 11,590 ms, 5 model calls, 10,249 in / 1,467 out tokens
 | `resume CASE_ID` | Runs the stages a case has not finished and prints its trace | Paid |
 | `trace CASE_ID` | Prints the stored trace of a case | None |
 | `report CASE_ID ...` | Prints the cost and latency of the cases named: per case, on average, and by agent | None |
+| `escalated` | Lists the cases waiting on a person, with the stage that failed and why | None |
+
+`run` and `resume` also take `--simulate-failure STAGE:TIMES`, described under [Failure handling](#failure-handling).
 
 The printed trace leaves out empty values and cuts long text. Add `--full` to see every input and output as recorded.
 
@@ -312,6 +355,8 @@ Every model call goes through one narrow interface with two methods.
 
 - `model/anthropic_adapter.py` is the only module that imports the `anthropic` SDK. Agents receive a model by injection and never name a provider.
 - The adapter checks why the model stopped before it reads the answer, and reports each failure as a named error: refused, cut off, invalid output, unavailable (worth trying again) or request rejected (a setup fault).
+- A reply that arrived but could not be used was still paid for, so its error carries what it cost. The adapter does not retry a request by itself: every retry belongs to the pipeline, where it is counted and traced.
+- `model/faults.py` is a model whose calls time out on purpose, used to demonstrate failure handling.
 - `model/fake.py` is a stand-in that returns the answers it was handed, or plays a scripted run of tool calls. The unit tests use it, so they need no key and no network.
 
 ## Requirements
@@ -428,13 +473,15 @@ The page holds no rules of its own and is a developer aid. Streamlit is installe
 | `src/agentic_underwriting/enrichment/` | The lookup interfaces, the mocked sources, the mock server, the HTTP lookups and the made-up data |
 | `src/agentic_underwriting/agents/` | The agents, each callable on its own |
 | `src/agentic_underwriting/state/` | The state manager, in memory and in PostgreSQL, and the table definitions |
-| `src/agentic_underwriting/pipeline.py` | The LangGraph pipeline that runs a case through the agents |
+| `src/agentic_underwriting/pipeline.py` | The LangGraph pipeline that runs a case through the agents, retrying and escalating a step that fails |
+| `src/agentic_underwriting/retry.py` | How often a failed step is tried again, and which failures are worth another try |
 | `src/agentic_underwriting/tracing/` | Step traces, their stores, sanitising, the printed report, and the spans sent to Phoenix |
 | `src/agentic_underwriting/cli.py` | The command that runs a case and prints its trace |
 | `playground/app.py` | Page for trying an application by hand |
 | `playground/samples/` | Sample documents to upload in the playground |
 | `docs/state-design.md` | State and memory design |
 | `docs/cost-latency.md` | Measured cost and latency, and what they mean for real-time and batch use |
+| `docs/failure-handling.md` | How a failing step is retried and escalated, with real runs |
 | `tests/unit/` | Fast tests that need no network or infrastructure |
 | `tests/integration/` | Tests that start the mock server on a local port |
 | `tests/state/` | One suite run against every state manager: in memory as a unit test, PostgreSQL as an integration test |
