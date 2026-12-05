@@ -111,6 +111,10 @@ class StateManager(Protocol):
         """
         ...
 
+    def escalated_cases(self) -> tuple[CaseRecord, ...]:
+        """Every case waiting on a person, the one that has waited longest first."""
+        ...
+
     def audit_trail(self, case_id: str) -> tuple[AuditEvent, ...]: ...
 
 

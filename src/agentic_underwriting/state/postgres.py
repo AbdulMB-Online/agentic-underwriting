@@ -148,6 +148,17 @@ class PostgresStateManager:
             _insert_event(connection, audit_event(record, ESCALATED, now))
         return record
 
+    def escalated_cases(self) -> tuple[CaseRecord, ...]:
+        # A case's last write is its escalation for as long as it is
+        # escalated, so `updated_at` is when it began to wait.
+        query = sql.SQL(
+            "SELECT {} FROM cases WHERE escalation IS NOT NULL"
+            " ORDER BY updated_at, case_id"
+        ).format(sql.SQL(", ").join(sql.Identifier(column) for column in _CASE_COLUMNS))
+        with self._connect() as connection:
+            rows = connection.execute(query).fetchall()
+        return tuple(_as_record(row) for row in rows)
+
     def audit_trail(self, case_id: str) -> tuple[AuditEvent, ...]:
         with self._connect() as connection:
             _read_case(connection, case_id)
@@ -178,6 +189,10 @@ def _read_case(
     row = connection.execute(query, (case_id,)).fetchone()
     if row is None:
         raise CaseNotFoundError(f"no case {case_id}")
+    return _as_record(row)
+
+
+def _as_record(row: tuple[Any, ...]) -> CaseRecord:
     # Read through JSON, so text for a choice or a time becomes the typed
     # value again, exactly as it was written.
     return CaseRecord.model_validate_json(json.dumps(dict(zip(_CASE_COLUMNS, row))))

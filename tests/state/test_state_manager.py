@@ -4,7 +4,7 @@ Each test runs against each implementation, so they cannot drift apart.
 """
 
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import psycopg
 import pytest
@@ -40,15 +40,16 @@ RAW = RawApplication(full_name="alex sample", state="new jersey")
 
 
 class _Clock:
-    """A clock that tells one fixed time, and can be told to break."""
+    """A clock that tells the time it is set to, and can be told to break."""
 
     def __init__(self) -> None:
         self.broken = False
+        self.now = NOW
 
     def __call__(self) -> datetime:
         if self.broken:
             raise RuntimeError("the clock is broken")
-        return NOW
+        return self.now
 
 
 @pytest.fixture
@@ -398,6 +399,43 @@ def test_state_manager_case_escalated_again_holds_the_latest_escalation(
             stage=Stage.ENRICHMENT, reason=TIMED_OUT, attempts=1, escalated_at=NOW
         ),
     )
+
+
+def test_state_manager_lists_the_cases_waiting_on_a_person_longest_wait_first(
+    manager, clock
+):
+    # Three cases. The second is escalated first, the first an hour later,
+    # and the third is not escalated at all.
+    for case_id in ("case-001", "case-002", "case-003"):
+        manager.create_case(case_id, RAW)
+    for case_id, minutes_later in (("case-002", 0), ("case-001", 60)):
+        clock.now = NOW + timedelta(minutes=minutes_later)
+        manager.escalate_case(
+            case_id,
+            expected_version=1,
+            stage=Stage.INTAKE,
+            reason=TIMED_OUT,
+            attempts=3,
+        )
+
+    waiting = manager.escalated_cases()
+
+    assert [record.case_id for record in waiting] == ["case-002", "case-001"]
+
+
+def test_state_manager_case_that_gets_past_its_failed_stage_is_no_longer_waiting(
+    manager, results
+):
+    record = _run(manager, results)
+    escalated = _escalate(manager, record, Stage.INTAKE)
+    manager.commit_stage(
+        CASE_ID,
+        expected_version=escalated.version,
+        stage=Stage.INTAKE,
+        result=results[Stage.INTAKE],
+    )
+
+    assert manager.escalated_cases() == ()
 
 
 # ---------- The audit trail ----------

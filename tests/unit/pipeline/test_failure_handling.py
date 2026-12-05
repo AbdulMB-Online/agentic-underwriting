@@ -35,6 +35,7 @@ from agentic_underwriting.enrichment.mock import (
 )
 from agentic_underwriting.model.anthropic_adapter import AnthropicModel
 from agentic_underwriting.model.fake import FakeModel
+from agentic_underwriting.model.faults import SIMULATED_TIMEOUT, TimingOutModel
 from agentic_underwriting.model.interface import (
     Model,
     ModelCutOffError,
@@ -116,12 +117,14 @@ def run(state, traces, waits):
     def _run(
         *replies: Any,
         model: Model | None = None,
+        model_for: dict[Stage, Model] | None = None,
         retry: RetryPolicy = RetryPolicy(),
     ) -> CaseRecord:
         pipeline = Pipeline(
             state_manager=state,
             trace_store=traces,
             model=model or FakeModel(*replies),
+            model_for=model_for,
             lookups=mock_lookups(load_mock_data(MOCK_DATA_PATH)),
             rules=load_rules(HO3_V2_PATH),
             retry=retry,
@@ -300,6 +303,56 @@ def test_an_unexpected_error_is_recorded_by_its_kind_and_not_its_message(
     assert (record.escalation.reason, "100 Example Street" in recorded) == (
         "RuntimeError (message withheld)",
         False,
+    )
+
+
+# ---------- A failure simulated in one agent only ----------
+
+
+def test_a_stage_given_a_model_of_its_own_uses_it_and_the_others_do_not(run):
+    for_risk_scoring = FakeModel(EXPLANATIONS)
+    for_the_rest = FakeModel(RECOMMENDATION)
+
+    run(model=for_the_rest, model_for={Stage.RISK_SCORING: for_risk_scoring})
+
+    assert (
+        [asked.output_type for asked in for_risk_scoring.requests],
+        [asked.output_type for asked in for_the_rest.requests],
+    ) == ([RiskExplanationDraft], [RecommendationDraft])
+
+
+def test_a_simulated_timeout_in_risk_scoring_that_passes_is_recovered_from(
+    run, traces
+):
+    times_out_twice = TimingOutModel(FakeModel(EXPLANATIONS), failures=2)
+
+    record = run(RECOMMENDATION, model_for={Stage.RISK_SCORING: times_out_twice})
+
+    assert (record.status, _attempts(traces)) == (
+        CaseStatus.COMPLETED,
+        [
+            ("risk_scoring", 1, True),
+            ("risk_scoring", 2, True),
+            ("risk_scoring", 3, False),
+            ("recommendation", 1, False),
+        ],
+    )
+
+
+def test_a_simulated_timeout_in_risk_scoring_that_never_passes_is_escalated(run):
+    always_times_out = TimingOutModel(FakeModel(EXPLANATIONS), failures=None)
+
+    record = run(RECOMMENDATION, model_for={Stage.RISK_SCORING: always_times_out})
+
+    assert (record.status, record.recommendation, record.escalation) == (
+        CaseStatus.ENRICHMENT_DONE,
+        None,
+        Escalation(
+            stage=Stage.RISK_SCORING,
+            reason=f"ModelUnavailableError: {SIMULATED_TIMEOUT}",
+            attempts=3,
+            escalated_at=NOW,
+        ),
     )
 
 

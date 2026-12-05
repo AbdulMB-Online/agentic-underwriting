@@ -89,6 +89,14 @@ class InMemoryStateManager:
         self._events[case_id].append(event)
         return record
 
+    def escalated_cases(self) -> tuple[CaseRecord, ...]:
+        waiting = [
+            (record.escalation.escalated_at, record.case_id, record)
+            for record in self._cases.values()
+            if record.escalation is not None
+        ]
+        return tuple(record for _, _, record in sorted(waiting, key=lambda w: w[:2]))
+
     def audit_trail(self, case_id: str) -> tuple[AuditEvent, ...]:
         self.get_case(case_id)
         return tuple(self._events[case_id])

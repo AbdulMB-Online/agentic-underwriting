@@ -20,7 +20,7 @@ one saved.
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import partial
 from typing import NotRequired, TypedDict
 
@@ -104,10 +104,14 @@ class Pipeline:
         rules: PolicyRules,
         retry: RetryPolicy = RetryPolicy(),
         sleep: Callable[[float], object] = time.sleep,
+        model_for: Mapping[Stage, Model] | None = None,
     ) -> None:
         self._state_manager = state_manager
         self._trace_store = trace_store
         self._model = model
+        # A stage named here calls this model, and every other stage calls
+        # `model`. It is how one agent alone is made to fail on purpose.
+        self._model_for = dict(model_for or {})
         self._lookups = traced_lookups(lookups)
         self._rules = rules
         self._retry = retry
@@ -194,7 +198,7 @@ class Pipeline:
                     case_id=record.case_id,
                     agent=stage,
                     agent_input=agent_input,
-                    model=self._model,
+                    model=self._model_for.get(stage, self._model),
                     step=step,
                     attempt=attempt,
                 )
